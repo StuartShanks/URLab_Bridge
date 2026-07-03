@@ -37,6 +37,7 @@ from .enums import (
 from .errors import URLabRPCError, URLabTimeoutError, URLabVersionMismatch
 from .results import StepResult
 from .namespaces.debug import _DebugNamespace
+from .namespaces.ik import _IkNamespace
 from .namespaces.outliner import _OutlinerNamespace
 from .namespaces.recording import URLabRecordingAPI
 from .namespaces.replay import URLabReplayAPI
@@ -170,6 +171,7 @@ class URLabClient:
         self.sim = _SimNamespace(self)
         self.runtime = _RuntimeNamespace(self)
         self.outliner = _OutlinerNamespace(self)
+        self.ik = _IkNamespace(self)
         self.debug = _DebugNamespace(self)
         self.viewport = _ViewportNamespace(self)
 
