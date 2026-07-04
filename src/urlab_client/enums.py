@@ -57,6 +57,7 @@ class ActuatorType(str, enum.Enum):
 class ControllerKind(str, enum.Enum):
     PD = "pd"
     PASSTHROUGH = "passthrough"
+    MINK_IK = "mink_ik"
 
 
 class ControlSource(str, enum.Enum):
