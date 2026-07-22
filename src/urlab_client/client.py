@@ -1438,6 +1438,27 @@ class URLabClient:
                 self.data.xquat[entity.body_id] = np.asarray(
                     block["xquat"], dtype=np.float64
                 )
+            # Free-based entities: a free joint's generalized coords ARE its
+            # world pose (qpos = [pos(3), quat wxyz(4)]). The step reply ships
+            # that pose as xpos/xquat; mirror it into the free-joint qpos slice
+            # so consumers that drive kinematics from qpos (e.g. the whole-body
+            # planner) see the live body position, not the frozen handshake
+            # value. data.xquat and free-joint qpos use the same MuJoCo wxyz
+            # order, so the copy is order-safe.
+            if (
+                entity.qpos_offset is not None
+                and "xpos" in block
+                and "xquat" in block
+                and self.model is not None
+            ):
+                off = int(entity.qpos_offset)
+                if off >= 0 and off + 7 <= self.model.nq:
+                    self.data.qpos[off : off + 3] = np.asarray(
+                        block["xpos"], dtype=np.float64
+                    )
+                    self.data.qpos[off + 3 : off + 7] = np.asarray(
+                        block["xquat"], dtype=np.float64
+                    )
 
     def _mirror_state_into_data(self, reply: Mapping[str, Any]) -> None:
         """Write the reply's qpos / qvel back into the local MjData so

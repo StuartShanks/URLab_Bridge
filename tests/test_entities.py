@@ -172,3 +172,142 @@ def test_camera_view_parses_mode_and_dtype():
     assert view.resolution == (640, 480)
     assert view.owner == "vx300s"
     assert view.dtype == np.dtype(np.float32)
+
+
+def _absorbed_free_pallet():
+    """Build a client holding one free-based 'pallet' entity, apply a handshake,
+    seed a STALE free-joint qpos (body at origin, identity quat), then absorb a
+    step reply that places the pallet at (1,2,3) rotated 90deg about +y. Returns
+    (client, model, pallet_id, off) where off is the free-joint qpos offset."""
+    import mujoco
+
+    mjcf = """
+    <mujoco>
+      <worldbody>
+        <body name="pallet">
+          <freejoint/>
+          <geom type="box" size="0.1 0.1 0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(mjcf)
+    data = mujoco.MjData(model)
+    pallet_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "pallet")
+    jnt = int(model.body_jntadr[pallet_id])
+    off = int(model.jnt_qposadr[jnt])
+
+    client = URLabClient(step_mode="direct")
+    client.mujoco_version_check = False
+    client.model = model
+    client.data = data
+    client._apply_handshake(
+        {
+            "op": "hello_ok",
+            "session_id": "s",
+            "urlab_version": "u",
+            "mujoco_version": mujoco.__version__,
+            "articulations": [],
+            "entities": {
+                "pallet": {
+                    "id": pallet_id,
+                    "has_free_base": True,
+                    "free_joint": "pallet_free",
+                    "free_joint_id": jnt,
+                    "qpos_offset": off,
+                    "qvel_offset": int(model.jnt_dofadr[jnt]),
+                }
+            },
+        }
+    )
+    # Stale seed: body at origin, identity orientation.
+    client.data.qpos[off : off + 7] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+
+    client._absorb_step_reply(
+        {
+            "time": 0.5,
+            "step": 50,
+            "per_articulation": {},
+            "entities": {
+                "pallet": {
+                    "xpos": [1.0, 2.0, 3.0],
+                    "xquat": [0.7071, 0.0, 0.7071, 0.0],
+                }
+            },
+        }
+    )
+    return client, model, pallet_id, off
+
+
+def test_free_entity_qpos_absorbs_from_step_reply():
+    """The bug: a free-based entity's live pose is mirrored into its free-joint
+    qpos slice, replacing the frozen handshake value."""
+    client, _model, _pallet_id, off = _absorbed_free_pallet()
+    assert np.allclose(client.data.qpos[off : off + 3], [1.0, 2.0, 3.0])
+    assert np.allclose(client.data.qpos[off + 3 : off + 7], [0.7071, 0.0, 0.7071, 0.0])
+
+
+def test_free_entity_qpos_drives_kinematics():
+    """The planner path: driving mj_kinematics from client.data.qpos reproduces
+    the live body pose (the exact operation the collision baseline runs)."""
+    import mujoco
+
+    client, model, pallet_id, _off = _absorbed_free_pallet()
+    scratch = mujoco.MjData(model)
+    scratch.qpos[:] = client.data.qpos
+    mujoco.mj_kinematics(model, scratch)
+    assert np.allclose(scratch.xpos[pallet_id], [1.0, 2.0, 3.0])
+    assert np.allclose(scratch.xquat[pallet_id], [0.7071, 0.0, 0.7071, 0.0], atol=1e-4)
+
+
+def test_fixed_entity_qpos_untouched():
+    """A fixed prop (no free base, qpos_offset is None) triggers no qpos write:
+    the guard leaves data.qpos exactly as seeded, and the wire pose still
+    surfaces via root_pos_w (xpos path unchanged)."""
+    import mujoco
+
+    mjcf = """
+    <mujoco>
+      <worldbody>
+        <body name="prop">
+          <freejoint/>
+          <geom type="box" size="0.1 0.1 0.1"/>
+        </body>
+      </worldbody>
+    </mujoco>
+    """
+    model = mujoco.MjModel.from_xml_string(mjcf)
+    data = mujoco.MjData(model)
+    prop_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "prop")
+
+    client = URLabClient(step_mode="direct")
+    client.mujoco_version_check = False
+    client.model = model
+    client.data = data
+    # Registered as a FIXED prop: has_free_base False, no qpos_offset (as the
+    # server reports non-free-base entities).
+    client._apply_handshake(
+        {
+            "op": "hello_ok",
+            "session_id": "s",
+            "urlab_version": "u",
+            "mujoco_version": mujoco.__version__,
+            "articulations": [],
+            "entities": {"prop": {"id": prop_id, "has_free_base": False}},
+        }
+    )
+    seed = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    client.data.qpos[:] = seed
+
+    client._absorb_step_reply(
+        {
+            "time": 0.5,
+            "step": 50,
+            "per_articulation": {},
+            "entities": {"prop": {"xpos": [1.0, 2.0, 3.0], "xquat": [1.0, 0.0, 0.0, 0.0]}},
+        }
+    )
+    # No qpos write happened (offset is None) -> seed preserved.
+    assert np.allclose(client.data.qpos, seed)
+    # xpos path unchanged: live pose still surfaces.
+    assert np.allclose(client.entities["prop"].root_pos_w, [1.0, 2.0, 3.0])
