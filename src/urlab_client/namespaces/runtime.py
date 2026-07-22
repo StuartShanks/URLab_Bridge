@@ -71,6 +71,51 @@ class _RuntimeNamespace(_RpcNamespace):
         )
         return bool(reply.get("paused", paused))
 
+    def set_suction(
+        self,
+        articulation: str,
+        value: float,
+        actuator: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Set the articulation's adhesion (suction) actuator.
+
+        Hand-written (not the generic passthrough) because the value must
+        ALSO be mirrored into the articulation's local `ctrl_array`: the
+        step request streams that buffer positionally over ALL server
+        actuators, so an engine-side-only value gets clobbered back to the
+        stale local one on the very next `client.step()` — live, that
+        dropped the held object at every mirror-sync step. The server
+        clamps to [0, 1]; the mirror stores the clamped value for parity.
+        Mirroring is best-effort: server-side name resolution stays the
+        authority, so an unresolved articulation/actuator here only skips
+        the mirror, never the RPC.
+        """
+        payload: Dict[str, Any] = {
+            "articulation": articulation,
+            "value": float(value),
+        }
+        if actuator:
+            payload["actuator"] = actuator
+        reply = self._client._rpc(
+            "set_suction", payload, expected_op="set_suction_ok"
+        )
+        art = self._client.articulations.get(articulation)
+        if art is not None:
+            # Same selection rule as the server: the adhesion actuator is
+            # the body-transmission one, optionally narrowed by substring.
+            cands = [
+                a for a in art.actuators.values() if a.trn_type == "body"
+            ]
+            if actuator:
+                cands = [a for a in cands if actuator in a.name]
+            if (
+                len(cands) == 1
+                and cands[0]._art is not None
+                and cands[0]._local_index >= 0
+            ):
+                cands[0].set_ctrl(min(max(float(value), 0.0), 1.0))
+        return reply
+
     def set_camera_streaming(
         self, cameras: Mapping[str, Union[bool, Mapping[str, bool]]]
     ) -> "Dict[str, CameraStreamInfo]":
