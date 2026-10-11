@@ -12,19 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Exception types raised by the URLab remote-stepping client.
+"""Exception types raised by URLab clients.
 
-`URLabRPCError`        -- generic RPC failure (server returned ``op=error``).
-`URLabPIEError`        -- PIE start ended in a non-ready state.
-`URLabVersionMismatch` -- MuJoCo version mismatch between client and server.
+`URLabRPCError`        -- generic RPC failure carrying a stable error code.
+`RenderError`          -- the render server/owner refused a render op.
+
+Protocol-2 ``Connection`` failures come from strict correlated reply envelopes;
+transport failures may instead report an unknown logical outcome and retain the
+immutable request ticket for an explicit recovery attempt.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import Optional
 
-if TYPE_CHECKING:  # pragma: no cover - typing-only
-    from .results import PIEState
+ERR_BAD_REQUEST = "bad_request"
 
 
 class URLabRPCError(RuntimeError):
@@ -35,18 +37,15 @@ class URLabRPCError(RuntimeError):
         self.op = op
 
 
-class URLabPIEError(URLabRPCError):
-    """Raised by :meth:`URLabClient.sim.start` when PIE start ends in a
-    non-ready state (compile_failed / timeout / off / etc.) and the
-    caller didn't pass ``raise_on_failure=False``.
+class URLabOutcomeUnknownError(URLabRPCError):
+    """A sent logical request received no trustworthy correlated outcome."""
 
-    Carries the typed :class:`PIEState` alongside the usual error code
-    + message so callers can branch without string-matching.
-    """
+    def __init__(self, message: str, *, op: str, ticket: object):
+        super().__init__("outcome_unknown", message, op=op)
+        self.ticket = ticket
+        self.request_sent = True
+        self.outcome_unknown = True
 
-    def __init__(self, *, code: str, message: str, state: "PIEState"):
-        super().__init__(code, message, op="begin_pie")
-        self.state = state
 
 
 class URLabTimeoutError(URLabRPCError, TimeoutError):
@@ -56,6 +55,11 @@ class URLabTimeoutError(URLabRPCError, TimeoutError):
     ``server_alive`` reflects whether the state stream looked fresh at timeout:
     ``True`` -> server alive but the op is slow; ``False`` -> server appears
     silent/hung; ``None`` -> no liveness signal available (e.g. not in PIE).
+
+    Protocol-2 Connection timeouts also carry ``request_sent`` for the current
+    attempt and ``outcome_unknown`` for the logical ticket across all attempts.
+    A recovery attempt can therefore expire before sending while the outcome of
+    an earlier accepted attempt remains unknown.
     """
 
     def __init__(
@@ -80,5 +84,9 @@ class URLabTimeoutError(URLabRPCError, TimeoutError):
         self.server_alive = server_alive
 
 
-class URLabVersionMismatch(RuntimeError):
-    pass
+class RenderError(URLabRPCError):
+    """A render process or typed capture operation returned a coded error."""
+
+    def __init__(self, message: str, *, code: str = ERR_BAD_REQUEST,
+                 op: Optional[str] = None) -> None:
+        super().__init__(code, message, op=op)

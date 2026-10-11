@@ -12,10 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""`urlab-ping` — handshake against UZmqStepServer and print a summary.
-
-Useful as a smoke test that the UE side is reachable and the wire
-protocol matches the bridge's expectations."""
+"""Establish one passive URLab session and print its advertised contract."""
 
 from __future__ import annotations
 
@@ -31,24 +28,17 @@ logger = logging.getLogger(__name__)
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="urlab-ping",
-        description="Handshake against the URLab step server and print the session summary.",
+        description="Connect passively and print the URLab session capabilities.",
     )
     add_common_args(parser)
-    parser.add_argument(
-        "--step-mode", choices=("auto", "direct", "puppet", "live"), default="auto",
-        help="Step mode to negotiate with the server. Default: auto.",
-    )
     args = parser.parse_args()
     setup_logging()
 
-    from urlab_client import URLabClient
+    from urlab_client import Connection
 
-    logger.info("Handshake to %s:%d (step_mode=%s)", args.address, args.step_port, args.step_mode)
-    client = URLabClient(
-        args.address,
-        step_mode=args.step_mode,
-        step_port=args.step_port,
-    )
+    endpoint = f"{args.address.rstrip('/')}:{args.step_port}"
+    logger.info("Connecting passively to %s", endpoint)
+    client = Connection(endpoint)
     try:
         client.connect()
     except Exception as exc:
@@ -56,15 +46,13 @@ def main() -> None:
         sys.exit(1)
     try:
         logger.info(
-            "Session: %s (urlab=%s mujoco=%s)",
-            client.session_id, client.urlab_version, client.mujoco_version,
+            "Session: %s (instance=%s boot=%s urlab=%s data=%s)",
+            client.metadata.session_id, client.metadata.instance_id,
+            client.metadata.boot_id, client.metadata.urlab_version,
+            client.selected_data,
         )
-        for prefix, art in client.articulations.items():
-            logger.info(
-                "  %s: %d actuators, %d joints, %d sensors (%s)",
-                prefix, len(art.actuators), len(art.joints), len(art.sensors),
-                art.control_mode.value,
-            )
+        logger.info("Services: %s", ", ".join(client.metadata.services) or "-")
+        logger.info("Permissions: %s", ", ".join(client.metadata.permissions) or "-")
     finally:
         client.close()
 

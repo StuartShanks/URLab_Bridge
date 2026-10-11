@@ -12,16 +12,4 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""urlab_bridge — top-level CLI entrypoints.
-
-The bridge ships four console scripts, each with its own module under
-``urlab_bridge.cli``:
-
-- ``urlab-ui``     — dashboard launcher (delegates to ``urlab_dashboard.app``).
-- ``urlab-policy`` — headless RoboJuDo policy loop (legacy streaming).
-- ``urlab-ping``   — handshake against the UE step server, print summary, exit.
-- ``urlab-test``   — dump 10 s of legacy PUB/SUB traffic for diagnostics.
-
-The per-mode logic lives next to its CLI; this package is just the
-package root.
-"""
+"""Console entry points for passive connection diagnostics and farm processes."""

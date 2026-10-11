@@ -12,163 +12,114 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""URLab remote-stepping client.
+"""Typed URLab clients and transport composition primitives.
 
-Public surface:
-
-    URLabClient        -- session handshake + step / reset / set_mode transport
-    URLabArticulation  -- per-articulation accessor (actuators, joints, sensors,
-                          bodies, cameras, controller, xfrc, art.mj(kind, name))
-    URLabController    -- kind-tagged controller config surface
-    URLabPDController  -- PD-specific typed setters
-    URLabEntity        -- non-articulation dynamic body accessor (and base
-                          class of URLabArticulation)
-    URLabCameraView    -- shared camera accessor type
-
-Recording and replay:
-
-    URLabRecordingAPI  -- session record / save / clear (see client.recording)
-    URLabReplayAPI     -- load / set_active / play (see client.replay)
-
-Scene authoring:
-
-    URLabAsset, URLabBlueprint, URLabSpawnHandle, URLabLightHandle
-
-Errors:
-
-    URLabRPCError, URLabPIEError, URLabVersionMismatch, URLabTimeoutError
-
-Enums:
-
-    StepMode, ControlMode, ActuatorType, ControllerKind, CameraMode,
-    CameraTiming, ObservationLevel, SpaceMode
-
-Typed result objects:
-
-    PIEState, PIEStartResult, PIEStatus, SimOptions, ActorInfo,
-    BlueprintInfo, RecordingHandle, RecordingSummary, ReplaySession,
-    ReplayStatus, StepResult, CameraStreamInfo, Readiness
+Callers create one passive :class:`Connection`, connect it explicitly, then
+compose the service client they need: ``SimulationClient``, ``RenderClient``,
+``ViewerClient``, or ``EditorClient``. ``RenderPool`` fans typed render clients
+across endpoints. ``PoseStreamPublisher`` and ``OutputReader`` own the separate
+live Cartesian stream path.
 """
 
-from .articulation import (
-    Actuator,
-    Body,
-    Joint,
-    Sensor,
-    URLabArticulation,
-    URLabCameraView,
-    URLabController,
-    URLabEntity,
-    URLabPDController,
+from . import viewer_sync
+from .connection import Connection, PendingResult, RequestTicket
+from .data_client import (
+    DataClient,
+    NetworkPayloadDescriptor,
+    NetworkPayloadUpload,
+    ShmPayloadDescriptor,
+    ShmPayloadUpload,
+    PayloadLimits,
+    PayloadReply,
 )
-from .client import Readiness, URLabClient
-from .enums import (
-    ActuatorType,
-    CameraMode,
-    CameraTiming,
-    ControlMode,
-    ControlSource,
-    ControllerKind,
-    LightKind,
-    ObservationLevel,
-    SpaceMode,
-    StepMode,
-)
+from .discovery import RegistryEntry, discover
 from .errors import (
-    URLabPIEError,
+    RenderError,
+    URLabOutcomeUnknownError,
     URLabRPCError,
     URLabTimeoutError,
-    URLabVersionMismatch,
 )
-from .namespaces.recording import URLabRecordingAPI
-from .namespaces.replay import URLabReplayAPI
-from .results import (
-    ActorBounds,
-    ActorHierarchyNode,
-    ActorInfo,
-    BlueprintInfo,
-    CameraPose,
-    CameraStreamInfo,
-    Contact,
-    ContactsResult,
-    StepResult,
-    KeyframeInfo,
-    MocapPose,
-    PIEStartResult,
-    PIEState,
-    PIEStatus,
-    RecordingHandle,
-    RecordingSummary,
-    ReplaySession,
-    ReplayStatus,
-    SceneSnapshot,
-    SceneSnapshotActor,
-    SimOptions,
+from .model_transfer import ModelTransferError, ModelVersionMismatch
+from .pool import RenderPool, RenderPoolError
+from .render_client import (
+    USER_CAMERA,
+    CameraFrame,
+    RenderCaptureHandle,
+    RenderClient,
+    RenderOwnerClaim,
+    RenderOwnerHandle,
+    UserPose,
 )
-from .scene_authoring import (
-    URLabAsset,
-    URLabBlueprint,
-    URLabLightHandle,
-    URLabSpawnHandle,
+from .render_server import RenderServer, RenderServerError, RenderServerPool
+from .viewer_client import ViewerClient
+from .editor_client import EditorClient, EditorReply
+from .pose_producer_service import PoseStreamPublisher
+from .interaction import InteractionAppliedFrame, InteractionGrant, InteractionSourceIdentity, InteractionWrench
+from .output_reader import CameraStreamFrame, OutputReader, OutputReaderError, PoseStreamFrame, StreamReopenRequired
+from .renderer import Renderer, patch_mujoco, unpatch_mujoco
+from .simulation_client import (
+    ControlClaimResult,
+    SimulationClient,
+    SimulationControlHandle,
+    SimulationReply,
 )
 
 __all__ = [
-    # client + articulation
-    "URLabClient",
-    "Readiness",
-    "URLabArticulation",
-    "URLabCameraView",
-    "URLabController",
-    "URLabEntity",
-    "URLabPDController",
-    "URLabRecordingAPI",
-    "URLabReplayAPI",
-    # per-kind handles
-    "Actuator",
-    "Body",
-    "Joint",
-    "Sensor",
-    # scene authoring
-    "URLabAsset",
-    "URLabBlueprint",
-    "URLabLightHandle",
-    "URLabSpawnHandle",
+    # the session client
+    "Connection",
+    "RequestTicket",
+    "PendingResult",
+    "DataClient",
+    "NetworkPayloadDescriptor",
+    "NetworkPayloadUpload",
+    "ShmPayloadDescriptor",
+    "ShmPayloadUpload",
+    "PayloadLimits",
+    "PayloadReply",
+    "SimulationClient",
+    "SimulationControlHandle",
+    "ControlClaimResult",
+    "RenderOwnerHandle",
+    "RenderOwnerClaim",
+    "RenderCaptureHandle",
+    "SimulationReply",
+    # the push-regime render client
+    "RenderClient",
+    "CameraFrame",
+    "UserPose",
+    "USER_CAMERA",
+    # N typed render instances at once
+    "RenderPool",
+    # serving a simulation you own
+    "PoseStreamPublisher",
+    "InteractionSourceIdentity", "InteractionGrant", "InteractionWrench", "InteractionAppliedFrame",
+    "OutputReader",
+    "OutputReaderError",
+    "CameraStreamFrame",
+    "PoseStreamFrame",
+    "StreamReopenRequired",
+    "viewer_sync",
+    # managed render-server processes + the drop-in mujoco.Renderer
+    "RenderServer",
+    "RenderServerPool",
+    "ViewerClient",
+    "EditorClient",
+    "EditorReply",
+    "Renderer",
+    "patch_mujoco",
+    "unpatch_mujoco",
+    # discovery
+    "discover",
+    "RegistryEntry",
+    # values that appear in the signatures above
+    # runtime appearance + lights
     # errors
-    "URLabPIEError",
     "URLabRPCError",
+    "URLabOutcomeUnknownError",
     "URLabTimeoutError",
-    "URLabVersionMismatch",
-    # enums
-    "ActuatorType",
-    "CameraMode",
-    "CameraTiming",
-    "ControlMode",
-    "ControlSource",
-    "ControllerKind",
-    "LightKind",
-    "ObservationLevel",
-    "SpaceMode",
-    "StepMode",
-    # typed results
-    "ActorBounds",
-    "ActorHierarchyNode",
-    "ActorInfo",
-    "BlueprintInfo",
-    "CameraPose",
-    "CameraStreamInfo",
-    "Contact",
-    "ContactsResult",
-    "StepResult",
-    "KeyframeInfo",
-    "MocapPose",
-    "PIEStartResult",
-    "PIEState",
-    "PIEStatus",
-    "RecordingHandle",
-    "RecordingSummary",
-    "ReplaySession",
-    "ReplayStatus",
-    "SceneSnapshot",
-    "SceneSnapshotActor",
-    "SimOptions",
+    "RenderError",
+    "RenderPoolError",
+    "RenderServerError",
+    "ModelTransferError",
+    "ModelVersionMismatch",
 ]

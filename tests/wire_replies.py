@@ -14,7 +14,7 @@
 
 """Factory functions for the `*_ok` and error replies the UE side emits.
 
-Centralises the dict literals that mirror server reply shapes so a
+Centralises the dict literals that match server reply shapes so a
 regression in any reply field propagates to its factory here, then to
 every test that uses it — fix once, not in N test files.
 
@@ -37,8 +37,59 @@ from typing import Any, Dict, List, Optional
 
 
 def error(code: str, message: str = "", *, op: str = "error") -> Dict[str, Any]:
-    """An error reply. Any op handler can emit this in place of `<op>_ok`."""
+    """The ONE error envelope (wire policy P1): `{op: "error", code, message}`.
+
+    Any op handler on any face emits exactly this in place of `<op>_ok`. The
+    `{"error": ...}` and `{"ok": false, "error": ...}` shapes a Python owner
+    used to emit are deleted, so no factory builds them any more.
+    """
     return {"op": op, "code": code, "message": message}
+
+
+# ---------------------------------------------------------------------------
+# render owner / render server
+# ---------------------------------------------------------------------------
+
+
+def render_hello_ok(*, scene: str = "",
+                      ngeom: int = 0,
+                      capabilities: Optional[List[str]] = None,
+                      features: Optional[List[str]] = None,
+                      model_format: str = "mjb",
+                      model: bytes = b"",
+                      vfs_assets: Optional[Dict[str, bytes]] = None,
+                      bus: str = "",
+                      mujoco_version: str = "",
+                      **extra: Any) -> Dict[str, Any]:
+    """The ONE `render_hello` reply shape (wire policy P4).
+
+    Exactly these keys, on every face and for every `model_format`. Deleted
+    and therefore absent from this factory: `mjb`/`xml` (the bytes ship ONCE,
+    as bin under `model`), `format` (duplicate of `model_format`), `ok` (P1
+    covers failure) and `broadcasting` (read by nobody). `capabilities` holds
+    grants and `features` protocol/build features -- separate keys, per P8.
+    """
+    return {
+        "op": "render_hello_ok",
+        "scene": scene,
+        "ngeom": int(ngeom),
+        "capabilities": list(capabilities or []),
+        "features": list(features or []),
+        "model_format": model_format,
+        "model": bytes(model),
+        "vfs_assets": dict(vfs_assets or {}),
+        "bus": bus,
+        "mujoco_version": mujoco_version,
+        **extra,
+    }
+
+
+def render_perturb_ok(**extra: Any) -> Dict[str, Any]:
+    return {"op": "render_perturb_ok", **extra}
+
+
+def render_load_ok(**extra: Any) -> Dict[str, Any]:
+    return {"op": "render_load_ok", **extra}
 
 
 # ---------------------------------------------------------------------------
@@ -282,7 +333,7 @@ def actor_hierarchy_ok(*, root: Optional[Dict[str, Any]] = None,
 
 
 def step_ok(*, time: float = 0.0, step: int = 0,
-            per_articulation: Optional[Dict[str, Any]] = None,
+            arts: Optional[Dict[str, Any]] = None,
             sim_time: Optional[Dict[str, int]] = None,
             wall_time: Optional[Dict[str, int]] = None,
             **extra: Any) -> Dict[str, Any]:
@@ -290,7 +341,7 @@ def step_ok(*, time: float = 0.0, step: int = 0,
         "op": "step_ok",
         "time": float(time),
         "step": int(step),
-        "per_articulation": dict(per_articulation or {}),
+        "arts": dict(arts or {}),
     }
     if sim_time is not None:
         out["sim_time"] = dict(sim_time)
@@ -300,13 +351,13 @@ def step_ok(*, time: float = 0.0, step: int = 0,
     return out
 
 
-def per_articulation_block(*, qpos: Optional[List[float]] = None,
+def art_block(*, qpos: Optional[List[float]] = None,
                            qvel: Optional[List[float]] = None,
                            ctrl: Optional[List[float]] = None,
                            act: Optional[List[float]] = None,
                            sensors: Optional[Dict[str, List[float]]] = None,
                            **extra: Any) -> Dict[str, Any]:
-    """One articulation's slice of a step_ok per_articulation map."""
+    """One articulation's slice of a step_ok `arts` map."""
     out: Dict[str, Any] = {
         "qpos": list(qpos or []),
         "qvel": list(qvel or []),
@@ -447,7 +498,7 @@ def spawn_grid_ok(*, count: int = 0,
             **extra}
 
 
-def set_mode_ok(*, previous_mode: str = "live",
+def set_mode_ok(*, previous_mode: str = "freerun",
                 current_mode: str,
                 **extra: Any) -> Dict[str, Any]:
     return {"op": "set_mode_ok", "previous_mode": previous_mode,
@@ -459,6 +510,14 @@ def configure_controller_ok(*, articulation: str = "",
     return {"op": "configure_controller_ok", "articulation": articulation, **extra}
 
 
+def set_camera_delay_ok(*, cameras: Optional[Dict[str, Any]] = None,
+                        **extra: Any) -> Dict[str, Any]:
+    """Echo of the per-camera latency / capture-rate config the server applied
+    (delay_s / jitter_s / clock / on_state_change / max_fps), keyed by canonical
+    camera name."""
+    return {"op": "set_camera_delay_ok", "cameras": dict(cameras or {}), **extra}
+
+
 def set_sim_options_ok(*, options: Optional[Dict[str, Any]] = None,
                        **extra: Any) -> Dict[str, Any]:
     """Echo of mjOption fields written by set_sim_options. The server
@@ -466,56 +525,3 @@ def set_sim_options_ok(*, options: Optional[Dict[str, Any]] = None,
     caller asked to set), but the test factory only fills the fields
     you pass in."""
     return {"op": "set_sim_options_ok", "options": dict(options or {}), **extra}
-
-
-# ---------------------------------------------------------------------------
-# recording / replay namespaces
-# ---------------------------------------------------------------------------
-
-
-def recording_start_ok(*, name: str = "",
-                       max_duration_s: float = 0.0,
-                       **extra: Any) -> Dict[str, Any]:
-    return {"op": "recording_start_ok", "name": name,
-            "max_duration_s": max_duration_s, **extra}
-
-
-def recording_stop_ok(*, frame_count: int = 0,
-                      sim_duration_s: float = 0.0,
-                      **extra: Any) -> Dict[str, Any]:
-    return {"op": "recording_stop_ok", "frame_count": frame_count,
-            "sim_duration_s": sim_duration_s, **extra}
-
-
-def recording_save_ok(*, absolute_path: str = "",
-                      **extra: Any) -> Dict[str, Any]:
-    return {"op": "recording_save_ok", "absolute_path": absolute_path, **extra}
-
-
-def recording_clear_ok(**extra: Any) -> Dict[str, Any]:
-    return {"op": "recording_clear_ok", **extra}
-
-
-def replay_load_ok(*, name: str = "", **extra: Any) -> Dict[str, Any]:
-    return {"op": "replay_load_ok", "name": name, **extra}
-
-
-def replay_list_sessions_ok(*, sessions: Optional[List[str]] = None,
-                            **extra: Any) -> Dict[str, Any]:
-    return {"op": "replay_list_sessions_ok",
-            "sessions": list(sessions or []), **extra}
-
-
-def replay_set_active_ok(**extra: Any) -> Dict[str, Any]:
-    return {"op": "replay_set_active_ok", **extra}
-
-
-def replay_start_ok(*, active_session: str = "",
-                    total_frames: int = 0,
-                    **extra: Any) -> Dict[str, Any]:
-    return {"op": "replay_start_ok", "active_session": active_session,
-            "total_frames": total_frames, **extra}
-
-
-def replay_stop_ok(**extra: Any) -> Dict[str, Any]:
-    return {"op": "replay_stop_ok", **extra}

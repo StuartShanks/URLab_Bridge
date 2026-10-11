@@ -1,0 +1,56 @@
+<!--
+  Architecture reference fixture for I00 measurements.
+
+  It deliberately has no articulation/participant prefix convention.  The
+  compiled model is addressed only by its MuJoCo names and array dimensions.
+  It covers a hinge, a free body, filtered actuator dynamics, a scalar sensor,
+  a textured mesh and primitive, static and body-mounted cameras, and an
+  explicit timestep.
+-->
+<mujoco model="architecture_reference">
+  <compiler angle="radian" meshdir="."/>
+  <option timestep="0.004" integrator="implicitfast" gravity="0 0 -9.81"/>
+  <default>
+    <joint damping="0.08" armature="0.01"/>
+    <geom friction="0.8 0.1 0.1"/>
+  </default>
+
+  <asset>
+    <texture name="checker" type="2d" builtin="checker" width="64" height="64"
+             rgb1="0.95 0.95 0.95" rgb2="0.1 0.1 0.1"/>
+    <material name="checker_material" texture="checker" texrepeat="2 2" rgba="1 1 1 1"/>
+    <mesh name="textured_pyramid" file="architecture_reference_mesh.obj" scale="0.18 0.18 0.18"/>
+  </asset>
+
+  <worldbody>
+    <light name="key" directional="true" pos="0 0 3" dir="0.2 -0.3 -1"/>
+    <geom name="floor" type="plane" size="3 3 0.1" rgba="0.25 0.25 0.25 1"/>
+    <camera name="overview" pos="1.8 -2.2 1.4" euler="0.68 0 0.68" fovy="55"/>
+
+    <body name="hinge_mount" pos="0 0 0.22">
+      <geom name="mount" type="cylinder" size="0.10 0.12" rgba="0.35 0.35 0.4 1"/>
+      <body name="moving_link" pos="0 0 0.12">
+        <joint name="hinge_joint" type="hinge" axis="0 1 0" range="-1.2 1.2"/>
+        <geom name="link_primitive" type="capsule" fromto="0 0 0 0.42 0 0" size="0.035"
+              rgba="0.2 0.6 0.9 1"/>
+        <camera name="link_camera" pos="0.18 -0.16 0.10" euler="0 -1.2 0" fovy="65"/>
+      </body>
+    </body>
+
+    <body name="free_payload" pos="0.45 0 0.75">
+      <freejoint name="payload_freejoint"/>
+      <geom name="payload_mesh" type="mesh" mesh="textured_pyramid" material="checker_material"/>
+      <geom name="payload_primitive" type="box" pos="0 0 -0.10" size="0.10 0.08 0.04"
+            rgba="0.95 0.55 0.15 1"/>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <general name="hinge_filter_actuator" joint="hinge_joint" dyntype="filterexact" dynprm="0.05"
+             gainprm="18" biastype="affine" biasprm="0 -18 -1.5" ctrlrange="-1 1"/>
+  </actuator>
+
+  <sensor>
+    <jointpos name="hinge_position" joint="hinge_joint"/>
+  </sensor>
+</mujoco>

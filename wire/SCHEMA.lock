@@ -1,0 +1,11 @@
+# Digests of the vendored wire artefacts. Written by the plugin's
+# wire/sync_to_bridge.sh; asserted by tests/test_wire_schema.py.
+#
+# A mismatch means the vendored copy was edited here, or the plugin's schema
+# moved and this copy was not re-synced. Fix by re-running the sync script in
+# the plugin repo, never by editing the copy.
+source_repo   = UnrealRoboticsLab
+source_path   = wire/urlab_wire.yaml
+synced_at     = 2026-09-23T15:23:25Z
+urlab_wire.yaml.sha256 = 4ddd5f10ad54cd3222ffdb3a885631e8be6fe73a7b00be01a79fb9f801ab35b7
+toolchain.lock.sha256  = 50abc88f18b448b150318ed69515a18db9931238b0144479983cb9f6719faf74

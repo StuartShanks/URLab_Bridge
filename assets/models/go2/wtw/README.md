@@ -29,7 +29,7 @@ cp runs/gait-conditioned-agility/pretrain-go2/train/checkpoints/adaptation_modul
 
 ```bash
 cd synthy_bridge
-uv run src/run.py --policy go2_wtw --prefix go2
+urlab-ui   # then launch the go2_wtw policy from the Policy tab
 ```
 
 ## Sources
