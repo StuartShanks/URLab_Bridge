@@ -33,7 +33,7 @@ from pathlib import Path
 # The plugin builds MuJoCo from source at 3.11.1; 3.11.0 is the newest
 # release on PyPI. The handshake compares major.minor, so this pin is
 # deliberately one patch behind rather than unpinned.
-EXPECTED_MUJOCO = "mujoco==3.11.0"
+EXPECTED_MUJOCO = "mujoco>=4.0.1"
 
 
 def _metadata() -> dict:

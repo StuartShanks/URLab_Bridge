@@ -342,9 +342,18 @@ def _encode_texture_png(
     w = int(model.tex_width[tex_id])
     c = int(model.tex_nchannel[tex_id])
     adr = int(model.tex_adr[tex_id])
-    raw = np.asarray(model.tex_data[adr : adr + h * w * c], dtype=np.uint8).reshape(
-        h, w, c
-    )
+    if adr < 0:
+        if not hasattr(mujoco, "mj_loadTexture"):
+            raise ValueError(
+                f"Texture {tex_id} is by-reference (tex_adr={adr}) and this MuJoCo build lacks mj_loadTexture"
+            )
+        pixels, _colorspace = mujoco.mj_loadTexture(model, tex_id)
+        raw = np.ascontiguousarray(pixels, dtype=np.uint8)
+        h, w, c = raw.shape
+    else:
+        raw = np.asarray(model.tex_data[adr : adr + h * w * c], dtype=np.uint8).reshape(
+            h, w, c
+        )
 
     tex_type = int(model.tex_type[tex_id])
     if tex_type == int(mujoco.mjtTexture.mjTEXTURE_CUBE):

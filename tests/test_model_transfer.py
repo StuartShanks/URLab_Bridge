@@ -246,3 +246,29 @@ def test_compiled_bytes_are_a_real_mjb():
     blob = compiled_model_bytes(model, allow_version_skew=True)
     assert len(blob) == int(mujoco.mj_sizeModel(model))
     assert np.frombuffer(blob[:4], np.uint8).any()
+
+
+def test_by_reference_texture_extraction_via_mj_loadTexture(tmp_path):
+    """MuJoCo 4.x supports by-reference textures (embed="false", tex_adr == -1).
+    _encode_texture_png must decode them via mj_loadTexture rather than indexing tex_data[-1:]."""
+    if not hasattr(mujoco, "mj_loadTexture"):
+        pytest.skip("mujoco build lacks mj_loadTexture")
+    png_path = tmp_path / "checker.png"
+    arr = np.full((4, 4, 3), (10, 200, 30), dtype=np.uint8)
+    png_path.write_bytes(model_transfer._encode_png(arr))
+    xml = f"""
+<mujoco model="byref_tex">
+  <asset>
+    <texture name="t" type="2d" file="{png_path}" embed="false"/>
+    <material name="m" texture="t"/>
+  </asset>
+  <worldbody>
+    <geom type="box" size="0.1 0.1 0.1" material="m"/>
+  </worldbody>
+</mujoco>
+"""
+    model = mujoco.MjModel.from_xml_string(xml)
+    assert int(model.tex_adr[0]) < 0
+    png_bytes, type_str, gridsize, gridlayout = model_transfer._encode_texture_png(model, 0)
+    assert type_str == "2d"
+    assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")

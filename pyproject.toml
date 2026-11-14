@@ -10,12 +10,8 @@ urls = {Homepage = "https://github.com/URLab-Sim/urlab_bridge", Documentation = 
 dependencies = [
     "pyzmq>=25.0.0",
     "numpy>=1.26.0",
-    # The plugin bundles a MuJoCo 3.11.1 development build (third_party/MuJoCo);
-    # 3.11.0 is the newest PyPI release, so the pin is one patch behind on
-    # purpose. Models travel as MJCF and the server compiles them, so the skew
-    # is harmless there. The version-locked MJB route compares full version
-    # strings and refuses this skew unless allow_version_skew=True.
-    "mujoco==3.11.0",
+    # The plugin bundles MuJoCo 4.0.2 (third_party/MuJoCo).
+    "mujoco>=4.0.1",
     "msgpack>=1.0.0",
 ]
 
