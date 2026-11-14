@@ -26,11 +26,11 @@ uv sync --extra grpc --extra zstd
 | `zstd` | compressed frame transfer over the network (about 2.6x fewer bytes) |
 | `dev`  | pytest, ruff and the wire-schema checks                             |
 
-`mujoco` is pinned to 3.11.0, the newest PyPI release; the plugin bundles a
-3.11.1 development build. The skew is harmless on the normal path, because
-models reach the server as MJCF and the server compiles them with its own
-MuJoCo. Only the compiled-model (MJB) fallback needs identical versions: it
-raises `ModelVersionMismatch` unless you pass `allow_version_skew=True`.
+`pyproject.toml` requires `mujoco>=4.0.1`; the plugin bundles MuJoCo 4.0.2.
+Any minor patch skew is harmless on the normal path because models reach the
+server as MJCF and the server compiles them with its own MuJoCo. Only the
+compiled-model (MJB) fallback requires matching versions: it raises
+`ModelVersionMismatch` unless you pass `allow_version_skew=True`.
 
 Check the install without a server:
 
@@ -47,7 +47,7 @@ See its `Scripts/package_render_server_linux.sh`. Either start it yourself:
 
 ```bash
 /path/to/URLabTest/Binaries/Linux/URLabTest URLabTest \
-  -RenderOffScreen -NoSound -URLabWorkflow=render -URLabBridge=on \
+  -RenderOffScreen -NoSound -URLabWorkflow=render \
   -URLabNet=bind=127.0.0.1,step=5559,grpc=50051
 ```
 
