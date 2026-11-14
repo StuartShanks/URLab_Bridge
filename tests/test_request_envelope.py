@@ -78,6 +78,8 @@ def vectors() -> dict[str, object]:
 
 
 def test_shared_fixture_is_byte_identical() -> None:
+    if not SOURCE_FIXTURE_PATH.is_file():
+        pytest.skip("needs the UnrealRoboticsLab checkout beside URLab_Bridge")
     assert FIXTURE_PATH.read_bytes() == SOURCE_FIXTURE_PATH.read_bytes()
 
 

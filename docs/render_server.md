@@ -31,12 +31,37 @@ handle = client.submit_qpos(
 terminal = client.wait_capture(handle)
 if terminal["state"] == "succeeded":
     payload = client.read_capture_payload(terminal)
-    client.release_capture_payload(terminal)
-client.release_capture(handle)
+client.release_capture(handle)   # also frees the capture payload on the server
 ```
 
-Camera metadata defines byte offsets, lengths, encoding, dimensions, stride, optics, frame identity, and scene revision. Treat it as authoritative. RGB is RGBA8, depth is little-endian float32 metres, and segmentation is little-endian pairs of int32 identifiers. History queries retain the same source-time and identity rules.
+`release_capture_async(handle)` retires a finished capture on a background
+worker, so the release overlaps your next frame instead of adding a round trip.
+
+`read_capture_payload` returns `bytes` or a read-only `memoryview`; slice it, wrap it with `numpy.frombuffer`, or call `bytes(...)` for an owned, hashable copy.
+
+Camera metadata defines byte offsets, lengths, encoding, dimensions, stride, optics, frame identity, and scene revision. Treat it as authoritative. RGB is RGBA8, depth is little-endian float32 metres, and segmentation is little-endian pairs of int32 identifiers. History queries retain the same source-time and identity rules: `query_capture_history` selects the retained capture with the largest `source_time` at or before `target_time` in the same `clock_epoch` (ties go to the most recent insertion), and the polled result's `frame` reports the selected identity.
 
 Release the capture, owner, and connection explicitly. A packaged render target supports render operations and rejects editor operations. The same typed surface runs over ZMQ/network, ZMQ/shared memory, and gRPC/network where the launched target advertises them.
 
-For continuous camera output from simulation or viewer workflows, configure the stream through the owning typed client, then open a separate passive `OutputReader` on a shared `Connection`. The reader accepts only the exact delivery advertised by `camera_stream_describe`; a source generation or revision change requires an explicit close and reopen.
+For continuous camera output from simulation or viewer workflows, configure the stream through the owning typed client, then open a separate passive `OutputReader` on a shared `Connection`. The reader accepts only the exact delivery advertised by `camera_stream_describe`. `read_latest(timeout_ms=...)` returns the newest frame the reader has not returned yet, waiting up to the timeout on either delivery. A freshly opened reader receives the producer's current frame immediately over SHM and within one second over ZMQ, because producers repeat their latest frame while idle. Frames from an older generation are skipped; a newer generation, a different producer, or a retired SHM object raises `StreamReopenRequired`, which requires an explicit close and reopen.
+
+## Launching a server from Python
+
+`RenderServer.launch()` starts a packaged server (or, with `target="editor"`, the editor's standalone game) and returns once it is ready:
+
+```python
+from urlab_client import RenderServer
+
+with RenderServer.launch() as server:          # gRPC command, network data
+    server.load_xml("scene.xml")
+    client = server.client
+```
+
+- **Binary and map.** The binary is `binary=`, else `$URLAB_RENDER_SERVER` / `$URLAB_SERVER`, else `<project>/Saved/StagedBuilds/<platform>/`. The map is `map_name=`, else `$URLAB_MAP`, else `/Game/FastPath/FastPathRender`. The host project must cook that map.
+- **Ports.** `step_port=` and `grpc_port=` are probed and, with `auto_port=True` (default), advanced past ports already in use.
+- **Readiness.** Each launch passes a fresh `-URLabNet=id=`. The server counts as ready only when the process on its port reports that id in the connect metadata. If another instance answers, launch raises at once instead of driving the wrong process. A server that cannot boot or bind exits, and launch raises with the tail of its log (`log_dir=` / `$URLAB_LOG_DIR`).
+- **Exposure.** `bind=` defaults to `host` (loopback). Pass `bind="0.0.0.0"` to serve other machines. The server has no authentication.
+- **Lifetime.** `close()`, the `with` block and interpreter exit terminate the process tree. With `exit_with_parent=True` (default), the server also exits when this Python process dies for any reason, including SIGKILL.
+- **Environment.** `env=` is merged over this process's environment. Inherited per-instance network variables (`URLAB_STEP_PORT`, `URLAB_STATE_PORT`, `URLAB_BIND_ADDRESS`, ...) are dropped so they cannot pin every server to one port.
+
+`RenderServer.launch_pool(n, ...)` starts `n` servers at once and waits for them concurrently. If any server fails to start, or the optional `model=` fails to install, every server is terminated before the error is raised.

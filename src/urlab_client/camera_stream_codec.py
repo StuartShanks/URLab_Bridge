@@ -51,9 +51,12 @@ def decode_camera_frame(encoded: bytes, *, max_pixel_bytes: int | None = None) -
         _positive_i64(value[name], name)
     for name in ("frame_id", "clock_epoch"):
         _nonnegative_i64(value[name], name)
-    if has_time and not _finite(value["source_time"]): raise ValueError("source_time must be finite")
+    if has_time:
+        if not _finite(value["source_time"]): raise ValueError("source_time must be finite")
+        value["source_time"] = float(value["source_time"])
     if not _finite(value["acquisition_unix_time"]) or float(value["acquisition_unix_time"]) < 0:
         raise ValueError("acquisition_unix_time must be finite and nonnegative")
+    value["acquisition_unix_time"] = float(value["acquisition_unix_time"])
     _image_layout(value)
     pixels = value["pixels"]
     if type(pixels) is not bytes or len(pixels) != value["stride_bytes"] * value["height"]:

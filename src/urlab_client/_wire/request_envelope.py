@@ -24,10 +24,10 @@ MIN_SIGNED_64 = -(1 << 63)
 
 @dataclass(frozen=True, slots=True)
 class WireLimits:
-    max_input_bytes: int = 4 * 1024 * 1024
+    max_input_bytes: int = 64 * 1024 * 1024
     max_depth: int = 64
     max_container_items: int = 65_536
-    max_output_bytes: int = 4 * 1024 * 1024
+    max_output_bytes: int = 64 * 1024 * 1024
     max_identifier_bytes: int = 256
 
 
@@ -358,6 +358,9 @@ def _identifier(value: WireValue, field: str, limits: WireLimits) -> str:
             "envelope_field_value",
             f"{field} must contain 1..{limits.max_identifier_bytes} UTF-8 bytes",
         )
+    # Fast path: printable ASCII cannot contain Cc characters.
+    if value.isascii() and value.isprintable():
+        return value
     if any(unicodedata.category(character) == "Cc" for character in value):
         raise _fail("envelope_field_value", f"{field} must not contain control characters")
     return value

@@ -1,24 +1,34 @@
 # Copyright (c) 2026 Jonathan Embley-Riches. All rights reserved.
 # Licensed under the Apache License, Version 2.0 (see LICENSE).
-"""The client's filename guard must agree with the server's, exactly.
+"""The client's filename guard must never accept a name the server refuses.
 
 The client validates asset filenames before upload so a bad name fails without
-paying a round trip. That only works if the two rules are the same rule. They
-were not: the client accepted five classes of name the server refused, so for
-those the check did nothing except delay the rejection -- and one of them let a
-NUL byte cross the wire.
+paying a round trip. That only works if every name the client accepts is one
+the server accepts too; the client may be stricter (it only emits bare
+flattened names), never looser.
 
-The server's rule lives in `RpcHandlers_ModelUpload.cpp::IsBareFilename`. This
-transcribes it and asserts the client matches, case by case.
+The server's rule lives in `MjModelSource.cpp::IsContainedRelativePath`. This
+transcribes it and asserts the client is a subset of it, case by case.
 """
 from __future__ import annotations
+
+import re
 
 import pytest
 
 from urlab_client._model_upload import is_bare_filename
 
-# Transcribed from RpcHandlers_ModelUpload.cpp::IsBareFilename. If the server
-# changes, change this first and watch it go red.
+
+def server_accepts(name: str) -> bool:
+    """Transcribed from MjModelSource.cpp::IsContainedRelativePath (files)."""
+    if not name or "\0" in name or ":" in name:
+        return False
+    segments = re.split(r"[/\\]", name)
+    if any(segment in ("", "..") for segment in segments):
+        return False
+    return segments[-1] != "."
+
+
 ACCEPTED = [
     "mesh.obj",
     "texture.png",
@@ -32,15 +42,31 @@ REFUSED = [
     "",                # empty
     ".",               # this directory
     "..",              # the parent
-    "sub/dir.obj",     # forward separator
-    "sub\\dir.obj",    # back separator
     "/rooted.obj",     # rooted
     "\\rooted.obj",
+    "\\\\server\\share.obj",  # UNC
+    "../up.obj",       # traversal
+    "sub/../up.obj",
     "C:x.png",         # drive-qualified
     "ab:c.png",        # embedded colon: a Windows alternate data stream
     "tex:1.png",
     "a\0b",            # NUL
 ]
+
+CLIENT_ONLY_REFUSED = [
+    "sub/dir.obj",     # the server accepts contained subpaths; flattening never emits them
+    "sub\\dir.obj",
+]
+
+
+def test_transcription_matches_the_rule() -> None:
+    assert all(server_accepts(name) for name in ACCEPTED + CLIENT_ONLY_REFUSED)
+    assert not any(server_accepts(name) for name in REFUSED)
+
+
+@pytest.mark.parametrize("name", CLIENT_ONLY_REFUSED)
+def test_client_is_stricter_for_subpaths(name: str) -> None:
+    assert not is_bare_filename(name)
 
 
 @pytest.mark.parametrize("name", ACCEPTED)

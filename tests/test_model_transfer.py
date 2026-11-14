@@ -8,9 +8,10 @@ crossing a MuJoCo version boundary.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
-from types import SimpleNamespace
 
 mujoco = pytest.importorskip("mujoco")
 
@@ -54,11 +55,17 @@ class _FakeClient:
     def load_mjb(self, mjb, **kwargs):
         self.loaded.append(("mjb", mjb, kwargs))
 
-    def attach_owner(self):
-        return SimpleNamespace(owner=object())
+    def claim_owner(self, ttl_s=30.0, *, wait_timeout_s=30.0):
+        return object()
+
+    def renew_owner(self, owner, ttl_s=30.0):
+        return {"changed": True}
 
     def release_owner(self, owner):
         return {"changed": True}
+
+    def wait(self, value, *, wait_timeout_s=30.0):
+        return value
 
     def install_xml(self, owner, expected_revision, xml, **kwargs):
         self.loaded.append(("xml", xml, kwargs))
@@ -138,10 +145,37 @@ def test_version_skew_can_be_overridden(monkeypatch):
     assert compiled_model_bytes(model, allow_version_skew=True)
 
 
-def test_server_version_defaults_to_the_plugins_mujoco(monkeypatch):
+def test_server_version_is_unknown_without_a_report(monkeypatch):
     monkeypatch.delenv("URLAB_SERVER_MUJOCO_VERSION", raising=False)
-    # UnrealRoboticsLab vendors mjVERSION_HEADER 3011001.
-    assert server_mujoco_version() == "3.11.1"
+    assert server_mujoco_version() is None
+    assert server_mujoco_version(SimpleNamespace(metadata=SimpleNamespace())) is None
+    model = mujoco.MjModel.from_xml_string(XML_A)
+    with pytest.raises(ModelVersionMismatch, match="did not report"):
+        compiled_model_bytes(model)
+
+
+def _connected(version):
+    """A client whose connection metadata reports ``version``."""
+    return SimpleNamespace(connection=SimpleNamespace(
+        metadata=SimpleNamespace(mujoco_version=version)))
+
+
+def test_reported_server_version_gates_mjb(monkeypatch):
+    monkeypatch.delenv("URLAB_SERVER_MUJOCO_VERSION", raising=False)
+    model = mujoco.MjModel.from_xml_string(XML_A)
+    assert compiled_model_bytes(model, server=_connected(mujoco.__version__))
+    with pytest.raises(ModelVersionMismatch, match="9.9.9"):
+        compiled_model_bytes(model, server=_connected("9.9.9"))
+
+
+def test_reported_version_wins_over_the_environment(monkeypatch):
+    monkeypatch.setenv("URLAB_SERVER_MUJOCO_VERSION", mujoco.__version__)
+    model = mujoco.MjModel.from_xml_string(XML_A)
+    with pytest.raises(ModelVersionMismatch):
+        compiled_model_bytes(model, server=_connected("9.9.9"))
+    server = SimpleNamespace(_connection=SimpleNamespace(
+        metadata=SimpleNamespace(mujoco_version="9.9.9")))
+    assert server_mujoco_version(server) == "9.9.9"
 
 
 # -- route selection -------------------------------------------------------
@@ -164,6 +198,7 @@ def test_recovered_xml_is_used_when_it_verifies():
 def test_falls_back_to_mjb_when_xml_cannot_be_recovered(monkeypatch):
     monkeypatch.setenv("URLAB_SERVER_MUJOCO_VERSION", mujoco.__version__)
     monkeypatch.setattr(model_transfer, "recover_xml", lambda model: None)
+    monkeypatch.setattr(model_transfer, "recover_xml_and_assets", lambda model, **_: None)
     client = _FakeClient()
     model = mujoco.MjModel.from_xml_string(XML_A)
     assert send_model(client, model) == "mjb"
@@ -175,6 +210,7 @@ def test_unrecoverable_model_on_a_skewed_server_refuses_to_guess(monkeypatch):
     monkeypatch.setenv("URLAB_SERVER_MUJOCO_VERSION", "3.11.1")
     monkeypatch.setattr(model_transfer, "local_mujoco_version", lambda: "3.11.0")
     monkeypatch.setattr(model_transfer, "recover_xml", lambda model: None)
+    monkeypatch.setattr(model_transfer, "recover_xml_and_assets", lambda model, **_: None)
     client = _FakeClient()
     model = mujoco.MjModel.from_xml_string(XML_A)
     with pytest.raises(ModelVersionMismatch, match="3.11.0"):
@@ -197,6 +233,7 @@ def test_renderer_reports_the_route_it_took(tmp_path):
 def test_renderer_surfaces_a_version_mismatch_at_construction(monkeypatch):
     monkeypatch.setenv("URLAB_SERVER_MUJOCO_VERSION", "9.9.9")
     monkeypatch.setattr("urlab_client.renderer.recover_xml", lambda model: None)
+    monkeypatch.setattr("urlab_client.renderer.recover_xml_and_assets", lambda model, **_: None)
     model = mujoco.MjModel.from_xml_string(XML_A)
     with pytest.raises(ModelVersionMismatch):
         Renderer(model, client=_FakeClient())

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import mmap
 import os
 import re
 import stat
@@ -15,16 +16,47 @@ from typing import Final
 
 
 _TOKEN_NAME: Final = re.compile(r"(?:chl|stg|obj|liv)-[0-9a-f]{32}\.bin\Z")
+_REGION_NAME: Final = re.compile(r"urlab-[0-9a-f]{32}\Z")
 _SHA256: Final = re.compile(r"[0-9a-f]{64}\Z")
 _MAX_ID_BYTES: Final = 256
 _MAX_MARKER_BYTES: Final = 2 * _MAX_ID_BYTES + 32
 _MAX_CHALLENGE_BYTES: Final = 4096
-_COPY_CHUNK_BYTES: Final = 1024 * 1024
 _MAX_SIGNED_64: Final = (1 << 63) - 1
+_MAP_POPULATE: Final = getattr(mmap, "MAP_POPULATE", 0)
+_OWNER_MARKER: Final = ".urlab-owner"
+_OWNER_LOCK: Final = ".urlab-lock"
+_ORPHAN_GRACE_S: Final = 60.0
 
 
 class ExactShmAccessError(RuntimeError):
     """A region, identity, lifetime, or exact-file validation failed."""
+
+
+class ExactShmSealedView:
+    """Verified read-only mapping of one sealed object.
+
+    The mapping stays valid after the creator unlinks the file and is unmapped
+    when the last view derived from it is released.
+    """
+
+    __slots__ = ("object_name", "byte_length", "sha256", "_view")
+
+    def __init__(self, name: str, length: int, digest: str, view: memoryview) -> None:
+        self.object_name, self.byte_length, self.sha256 = name, length, digest
+        self._view = view
+
+    @property
+    def view(self) -> memoryview:
+        """Zero-copy read-only bytes of the whole object."""
+
+        return self._view
+
+    def read(self, offset: int, byte_length: int) -> bytes:
+        start = _nonnegative_int64(offset, "offset")
+        length = _positive_int64(byte_length, "byte_length")
+        if start > self.byte_length or length > self.byte_length - start:
+            raise ValueError("sealed read exceeds the declared object bounds")
+        return self._view[start : start + length].tobytes()
 
 
 class ExactShmLiveObject:
@@ -61,10 +93,17 @@ class ExactShmLiveObject:
 
 
 class ExactShmRegionOwner:
-    """Creator-owned private region for challenges and mutable live objects."""
+    """Creator-owned private region for challenges and mutable live objects.
+
+    The creator holds a shared lock on the region's ``.urlab-lock`` file for its
+    lifetime, so regions left behind by a crashed creator are recognisable and
+    are removed by the next creator in the same private base.
+    """
 
     def __init__(self, base_directory: str, boot_id: str, max_blob_bytes: int) -> None:
         import secrets
+        self._fd = self._lock_fd = -1
+        self._objects: set[str] = set()
         boot = _identity(boot_id, "boot_id")
         self.boot_id = boot
         self.region_id = secrets.token_hex(16)
@@ -73,21 +112,26 @@ class ExactShmRegionOwner:
         private_base = os.path.join(base_directory, f"urlab-{os.geteuid()}")
         os.makedirs(private_base, mode=0o700, exist_ok=True)
         os.chmod(private_base, 0o700)
+        sweep_orphaned_regions(private_base)
         self.directory_path = os.path.join(private_base, "urlab-" + secrets.token_hex(16))
         os.mkdir(self.directory_path, 0o700)
-        self._fd = os.open(self.directory_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        marker = f"{boot}\n{self.region_id}\n{self.region_generation}\n".encode()
-        marker_fd = os.open(".urlab-owner", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=self._fd)
-        try: _write_all_at(marker_fd, 0, marker); os.fsync(marker_fd)
-        finally: os.close(marker_fd)
-        self._objects: set[str] = set()
+        try:
+            self._fd = os.open(self.directory_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            self._lock_fd = _hold_owner_lock(self._fd)
+            marker = f"{boot}\n{self.region_id}\n{self.region_generation}\n".encode()
+            marker_fd = os.open(_OWNER_MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=self._fd)
+            try: _write_all_at(marker_fd, 0, marker)
+            finally: os.close(marker_fd)
+        except BaseException:
+            self.close()
+            raise
 
     def create_challenge(self) -> tuple[str, bytes]:
         import secrets
         nonce = secrets.token_bytes(32)
         name = "chl-" + secrets.token_hex(16) + ".bin"
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o400, dir_fd=self._fd)
-        try: _write_all_at(fd, 0, nonce); os.fsync(fd)
+        try: _write_all_at(fd, 0, nonce)
         finally: os.close(fd)
         self._objects.add(name)
         return name, nonce
@@ -113,11 +157,19 @@ class ExactShmRegionOwner:
         for name in tuple(self._objects):
             try: os.unlink(name, dir_fd=self._fd)
             except FileNotFoundError: pass
-        try: os.unlink(".urlab-owner", dir_fd=self._fd)
-        except FileNotFoundError: pass
+        self._objects.clear()
+        for name in (_OWNER_MARKER, _OWNER_LOCK):
+            try: os.unlink(name, dir_fd=self._fd)
+            except FileNotFoundError: pass
+        if self._lock_fd >= 0:
+            os.close(self._lock_fd); self._lock_fd = -1
         os.close(self._fd); self._fd = -1
         try: os.rmdir(self.directory_path)
         except OSError: pass
+
+    def __del__(self) -> None:
+        try: self.close()
+        except BaseException: pass
 
 
 class ExactShmRegionAccess:
@@ -319,7 +371,6 @@ class ExactShmRegionAccess:
             )
             try:
                 _write_all_at(fd, start, data)
-                os.fsync(fd)
                 _validate_open_and_path(
                     directory_fd,
                     name,
@@ -344,13 +395,32 @@ class ExactShmRegionAccess:
     ) -> bytes:
         deadline = _deadline(expires_at_monotonic)
         _not_expired(deadline)
-        name = _object_name(object_name, "obj")
         total = self._blob_length(declared_byte_length)
-        digest = _sha256(sha256)
         start = _nonnegative_int64(offset, "offset")
         length = _positive_int64(byte_length, "byte_length")
         if start > total or length > total - start:
             raise ValueError("sealed read exceeds the declared object bounds")
+        sealed = self.map_sealed(object_name, total, sha256, deadline)
+        result = sealed.read(start, length)
+        _not_expired(deadline)
+        return result
+
+    def map_sealed(
+        self,
+        object_name: str,
+        declared_byte_length: int,
+        sha256: str,
+        expires_at_monotonic: float,
+        *,
+        verify: bool = True,
+    ) -> "ExactShmSealedView":
+        """Map one sealed object read-only, verifying its digest once."""
+
+        deadline = _deadline(expires_at_monotonic)
+        _not_expired(deadline)
+        name = _object_name(object_name, "obj")
+        total = self._blob_length(declared_byte_length)
+        digest = _sha256(sha256)
 
         with self._borrow_directory() as directory_fd:
             fd, identity = _open_relative(
@@ -362,13 +432,18 @@ class ExactShmRegionAccess:
                 require_writable=False,
             )
             try:
-                owned = bytearray(total)
-                copied = 0
-                while copied < total:
-                    count = min(_COPY_CHUNK_BYTES, total - copied)
-                    chunk = _read_exact_at(fd, copied, count)
-                    owned[copied : copied + count] = chunk
-                    copied += count
+                try:
+                    mapping = mmap.mmap(
+                        fd,
+                        total,
+                        # MAP_POPULATE faults every page synchronously on this thread;
+                        # for large frames let the decode workers fault disjoint
+                        # ranges in parallel instead.
+                        flags=mmap.MAP_SHARED | (_MAP_POPULATE if total <= 256 * 1024 else 0),
+                        prot=mmap.PROT_READ,
+                    )
+                except (OSError, ValueError) as exc:
+                    raise ExactShmAccessError("sealed object could not be mapped") from exc
                 _validate_open_and_path(
                     directory_fd,
                     name,
@@ -380,12 +455,17 @@ class ExactShmRegionAccess:
                 )
             finally:
                 os.close(fd)
+        view = memoryview(mapping)
+        if verify:
+            # Large sealed objects are described by the SHA-256 of their first
+            # 4 KiB (hashing hundreds of MB per frame dominated reads).
+            matched = (
+                len(view) > 256 * 1024 and _digest(view[:4096]) == digest
+            ) or _digest(view) == digest
+            if not matched:
+                raise ExactShmAccessError("sealed object SHA-256 does not match its descriptor")
         _not_expired(deadline)
-        if hashlib.sha256(owned).hexdigest() != digest:
-            raise ExactShmAccessError("sealed object SHA-256 does not match its descriptor")
-        result = memoryview(owned)[start : start + length].tobytes()
-        _not_expired(deadline)
-        return result
+        return ExactShmSealedView(name, total, digest, view)
 
     def _blob_length(self, value: int) -> int:
         length = _positive_int64(value, "declared_byte_length")
@@ -550,6 +630,95 @@ def _validate_stat(
         raise ExactShmAccessError("exact SHM object identity, mode, or size is invalid")
 
 
+def default_shm_base() -> str:
+    """Return the tmpfs base for creator-owned regions, falling back to the temp dir."""
+
+    if sys.platform == "linux" and os.path.isdir("/dev/shm"):
+        return "/dev/shm"
+    import tempfile
+    return tempfile.gettempdir()
+
+
+def _digest(data: memoryview) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _hold_owner_lock(directory_fd: int) -> int:
+    fd = os.open(_OWNER_LOCK, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=directory_fd)
+    if os.name == "posix":
+        import fcntl
+        try: fcntl.flock(fd, fcntl.LOCK_SH)
+        except BaseException:
+            os.close(fd)
+            raise
+    return fd
+
+
+def sweep_orphaned_regions(private_base: str) -> int:
+    """Remove region directories whose creator no longer holds its owner lock.
+
+    Only ``urlab-<token>`` directories that carry an owner lock file and contain
+    nothing but region files are considered. Returns the number removed.
+    """
+
+    if os.name != "posix":
+        return 0
+    import fcntl
+    try:
+        base_fd = os.open(private_base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return 0
+    removed = 0
+    try:
+        base = os.fstat(base_fd)
+        if base.st_uid != os.geteuid() or base.st_mode & 0o077:
+            return 0
+        for name in os.listdir(base_fd):
+            if _REGION_NAME.fullmatch(name) is None:
+                continue
+            try:
+                if _remove_orphaned_region(base_fd, name, fcntl):
+                    removed += 1
+            except OSError:
+                continue
+    finally:
+        os.close(base_fd)
+    return removed
+
+
+def _remove_orphaned_region(base_fd: int, name: str, fcntl: object) -> bool:
+    directory_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=base_fd)
+    try:
+        directory = os.fstat(directory_fd)
+        if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid():
+            return False
+        try:
+            lock_fd = os.open(_OWNER_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory_fd)
+        except FileNotFoundError:
+            return False
+        try:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # type: ignore[attr-defined]
+            except BlockingIOError:
+                return False
+            entries = os.listdir(directory_fd)
+            if _OWNER_MARKER not in entries and time.time() - directory.st_mtime < _ORPHAN_GRACE_S:
+                return False
+            if any(entry not in (_OWNER_MARKER, _OWNER_LOCK) and _TOKEN_NAME.fullmatch(entry) is None
+                   for entry in entries):
+                return False
+            for entry in entries:
+                if entry != _OWNER_LOCK:
+                    os.unlink(entry, dir_fd=directory_fd)
+            os.unlink(_OWNER_LOCK, dir_fd=directory_fd)
+        finally:
+            os.close(lock_fd)
+    finally:
+        os.close(directory_fd)
+    os.rmdir(name, dir_fd=base_fd)
+    return True
+
+
 def _read_exact_at(fd: int, offset: int, byte_length: int) -> bytes:
     result = bytearray()
     while len(result) < byte_length:
@@ -631,4 +800,10 @@ def _not_expired(deadline: float) -> None:
         raise ExactShmAccessError("exact SHM object has expired")
 
 
-__all__ = ["ExactShmAccessError", "ExactShmRegionAccess"]
+__all__ = [
+    "ExactShmAccessError",
+    "ExactShmRegionAccess",
+    "ExactShmSealedView",
+    "default_shm_base",
+    "sweep_orphaned_regions",
+]

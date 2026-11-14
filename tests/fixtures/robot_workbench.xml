@@ -15,11 +15,11 @@
   </asset>
   <worldbody>
     <light name="key" type="directional" dir="0.35 0.3 -1" diffuse="1 0.96 0.9"
-           intensity="6" castshadow="true"/>
+           intensity="80000" castshadow="true"/>
     <light name="rim" type="spot" pos="-1.2 0.8 2.6" dir="0.35 -0.2 -1"
-           diffuse="0.72 0.84 1" intensity="12" range="7" cutoff="42" castshadow="true"/>
+           diffuse="0.72 0.84 1" intensity="160000" range="7" cutoff="42" castshadow="true"/>
     <light name="fill" type="point" pos="1.4 -1.0 1.8" diffuse="1 0.62 0.38"
-           intensity="5" range="5" castshadow="false"/>
+           intensity="67000" range="5" castshadow="false"/>
 
     <geom name="floor" type="plane" size="4 4 0.1" rgba="0.035 0.04 0.05 1"/>
     <geom name="tabletop" type="box" pos="0 0 0.48" size="1.45 1.0 0.08"

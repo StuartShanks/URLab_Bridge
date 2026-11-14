@@ -5,16 +5,21 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import threading
+import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Mapping, TypeAlias
 
-from ._exact_shm import ExactShmRegionAccess
+from . import _payload_encoding
+from ._exact_shm import ExactShmAccessError, ExactShmRegionAccess, ExactShmSealedView
 from ._wire.request_envelope import decode_request
 from .connection import Connection, PendingResult, RequestTicket
 
 
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}\Z")
+_MAX_CACHED_SEALED_VIEWS = 16
 _PAYLOAD_OPS = frozenset(
     {
         "payload_begin",
@@ -162,7 +167,14 @@ PayloadReply: TypeAlias = Mapping[str, Any] | bytes | PayloadUpload | PayloadDes
 class DataClient:
     """Passive composition over an established Connection's data service."""
 
-    def __init__(self, connection: Connection) -> None:
+    def __init__(self, connection: Connection, *, verify_shm_digest: bool = True) -> None:
+        """Compose over ``connection``.
+
+        ``verify_shm_digest=False`` trusts the server's digest for sealed SHM
+        objects (already 0400, creator-owned and identity-checked) and skips the
+        one SHA-256 pass per object.
+        """
+
         if connection.closed:
             raise RuntimeError("connection is closed")
         metadata = connection.metadata
@@ -180,6 +192,9 @@ class DataClient:
         self._shm_access = (
             connection._selected_shm_access() if selected_data == "shm" else None
         )
+        self._verify_shm_digest = bool(verify_shm_digest)
+        self._sealed_views: OrderedDict[str, tuple[ShmPayloadDescriptor, ExactShmSealedView]] = OrderedDict()
+        self._sealed_views_lock = threading.Lock()
         self._uploads: dict[str, PayloadUpload] = {}
 
     @property
@@ -226,12 +241,9 @@ class DataClient:
         chunk = _bytes(data, "data")
         if not chunk:
             raise ValueError("data must be non-empty")
-        upload_chunk_limit = (
-            upload.max_chunk_bytes
-            if isinstance(upload, NetworkPayloadUpload)
-            else self._limits.max_chunk_bytes
-        )
-        if len(chunk) > min(upload_chunk_limit, self._limits.max_chunk_bytes):
+        if isinstance(upload, NetworkPayloadUpload) and len(chunk) > min(
+            upload.max_chunk_bytes, self._limits.max_chunk_bytes
+        ):
             raise ValueError("data exceeds the advertised payload chunk limit")
         start = _nonnegative_int64(offset, "offset")
         if start > upload.byte_length or len(chunk) > upload.byte_length - start:
@@ -267,31 +279,57 @@ class DataClient:
 
     def read(
         self, payload: PayloadDescriptor, offset: int, byte_length: int
-    ) -> bytes | PendingResult:
+    ) -> bytes | memoryview | PendingResult:
+        """Read one range of a sealed payload.
+
+        SHM ranges are served from one verified mapping per descriptor and are not
+        bounded by the network chunk limit. The data is ``bytes`` or a read-only
+        ``memoryview`` (decoded network ranges are not copied again); use
+        ``bytes(data)`` when an owned, hashable copy is needed.
+        """
+
         blob_id = self._blob_id(payload)
         start = _nonnegative_int64(offset, "offset")
         length = _positive_int64(byte_length, "byte_length")
-        if length > self._limits.max_chunk_bytes:
-            raise ValueError("byte_length exceeds the advertised payload chunk limit")
         if start > payload.byte_length or length > payload.byte_length - start:
             raise ValueError("requested range exceeds the payload descriptor")
         if isinstance(payload, ShmPayloadDescriptor):
-            assert self._shm_access is not None
-            return self._shm_access.read_sealed(
-                payload.object_name,
-                payload.byte_length,
-                payload.sha256,
-                start,
-                length,
-                payload._expires_at_monotonic,
-            )
-        reply = self._rpc(
-            "payload_read",
-            {"blob_id": blob_id, "offset": start, "byte_length": length},
-        )
+            return self._sealed_view(payload).read(start, length)
+        if length > self._limits.max_chunk_bytes:
+            raise ValueError("byte_length exceeds the advertised payload chunk limit")
+        body: dict[str, Any] = {
+            "blob_id": blob_id,
+            "offset": start,
+            "byte_length": length,
+        }
+        if (
+            _payload_encoding.available()
+            and length >= _payload_encoding.MIN_ENCODED_BYTES
+        ):
+            # Lossless and opt-in: the server may still answer raw (small or
+            # incompressible ranges), which _read_result handles.
+            body["encoding"] = _payload_encoding.ZSTD_DELTA32
+        reply = self._rpc("payload_read", body)
         if isinstance(reply, PendingResult):
             return reply
         return self._read_result(reply, blob_id, start, length)
+
+    def view(self, payload: ShmPayloadDescriptor) -> memoryview:
+        """Zero-copy read-only view of a whole sealed SHM payload.
+
+        The digest is verified once per descriptor. The view stays valid after
+        release; drop it to unmap the object.
+        """
+
+        if not isinstance(payload, ShmPayloadDescriptor):
+            raise TypeError("view requires an SHM payload descriptor")
+        self._blob_id(payload)
+        return self._sealed_view(payload).view
+
+    def forget_view(self, blob_id: str) -> None:
+        """Unmap a cached sealed SHM view without contacting the server."""
+        with self._sealed_views_lock:
+            self._sealed_views.pop(blob_id, None)
 
     def ack(
         self, payload: PayloadDescriptor
@@ -306,6 +344,9 @@ class DataClient:
 
     def release(self, payload: PayloadHandle) -> Mapping[str, Any] | PendingResult:
         blob_id = self._blob_id(payload)
+        if isinstance(payload, ShmPayloadDescriptor):
+            with self._sealed_views_lock:
+                self._sealed_views.pop(blob_id, None)
         reply = self._rpc("payload_release", {"blob_id": blob_id})
         if not isinstance(reply, PendingResult) and reply.get("released") is not True:
             raise ValueError("payload_release did not release the payload")
@@ -357,6 +398,29 @@ class DataClient:
         if ticket.op == "payload_release":
             self._uploads.pop(blob_id, None)
         return reply
+
+    def _sealed_view(self, payload: ShmPayloadDescriptor) -> ExactShmSealedView:
+        assert self._shm_access is not None
+        if time.monotonic() >= payload._expires_at_monotonic:
+            raise ExactShmAccessError("exact SHM object has expired")
+        with self._sealed_views_lock:
+            cached = self._sealed_views.get(payload.blob_id)
+            if cached is not None and cached[0] == payload:
+                self._sealed_views.move_to_end(payload.blob_id)
+                return cached[1]
+        sealed = self._shm_access.map_sealed(
+            payload.object_name,
+            payload.byte_length,
+            payload.sha256,
+            payload._expires_at_monotonic,
+            verify=self._verify_shm_digest,
+        )
+        with self._sealed_views_lock:
+            self._sealed_views[payload.blob_id] = (payload, sealed)
+            self._sealed_views.move_to_end(payload.blob_id)
+            while len(self._sealed_views) > _MAX_CACHED_SEALED_VIEWS:
+                self._sealed_views.popitem(last=False)
+        return sealed
 
     def _rpc(self, op: str, body: Mapping[str, Any]) -> Mapping[str, Any] | PendingResult:
         self._validate_live_identity()
@@ -532,10 +596,22 @@ class DataClient:
     @staticmethod
     def _read_result(
         reply: Mapping[str, Any], blob_id: str, offset: int, byte_length: int
-    ) -> bytes:
+    ) -> bytes | memoryview:
         data = _bytes(reply.get("data"), "data")
         if reply.get("blob_id") != blob_id or reply.get("offset") != offset:
             raise ValueError("payload_read result does not match the requested range")
+        encoding = reply.get("encoding")
+        if encoding is not None:
+            if encoding != _payload_encoding.ZSTD_DELTA32:
+                raise ValueError(f"payload_read returned unknown encoding {encoding!r}")
+            if reply.get("raw_byte_length") != byte_length:
+                raise ValueError("payload_read returned a different byte length")
+            data = _payload_encoding.decode_zstd_delta32(
+                data,
+                reply.get("chunk_sizes") or (),
+                int(reply.get("chunk_bytes") or 0),
+                byte_length,
+            )
         if len(data) != byte_length:
             raise ValueError("payload_read returned a different byte length")
         return data

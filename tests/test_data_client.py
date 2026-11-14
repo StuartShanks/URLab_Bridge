@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import os
 import time
@@ -297,6 +298,78 @@ def test_shm_write_and_verified_read_use_owned_region_without_chunk_rpcs(
         commit_ticket.started_at_monotonic + 40.0
     )
     assert connection.explicit_collections == [commit_ticket]
+    access.close()
+
+
+def _sealed_shm_descriptor(
+    tmp_path: Any, data: bytes, *, verify: bool = True
+) -> tuple[DataClient, ShmPayloadDescriptor, FakeConnection, Any]:
+    region = tmp_path / "region"
+    region.mkdir(mode=0o700)
+    marker = region / ".urlab-owner"
+    marker.write_bytes(b"boot-a\nregion-a\n5\n")
+    os.chmod(marker, 0o600)
+    sealed_name = "obj-" + "9" * 32 + ".bin"
+    (region / sealed_name).write_bytes(data)
+    os.chmod(region / sealed_name, 0o400)
+    access = ExactShmRegionAccess.open(str(region), "boot-a", "region-a", 5, 1 << 20)
+    connection = FakeConnection(
+        selected_data="shm", data_offers=("network", "shm"), shm_access=access
+    )
+    client = DataClient(connection, verify_shm_digest=verify)  # type: ignore[arg-type]
+    descriptor = ShmPayloadDescriptor(
+        blob_id="blob-shm", boot_id="boot-a", session_id="session-a",
+        byte_length=len(data), sha256=hashlib.sha256(data).hexdigest(), expires_in_s=40.0,
+        region_id="region-a", region_generation=5, object_name=sealed_name,
+        _connection=connection,  # type: ignore[arg-type]
+        _expires_at_monotonic=time.monotonic() + 40.0,
+    )
+    return client, descriptor, connection, access
+
+
+def test_shm_ranged_reads_verify_once_per_descriptor_without_chunk_cap(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from urlab_client import _exact_shm
+
+    data = bytes(range(256)) * 4
+    client, descriptor, connection, access = _sealed_shm_descriptor(tmp_path, data)
+    hashed: list[int] = []
+    original = _exact_shm._digest
+    monkeypatch.setattr(_exact_shm, "_digest", lambda view: hashed.append(len(view)) or original(view))
+
+    assert client.limits.max_chunk_bytes < len(data)
+    chunks = [client.read(descriptor, offset, 100) for offset in range(0, 1000, 100)]
+    assert b"".join(chunks) == data[:1000]
+    assert client.read(descriptor, 0, len(data)) == data
+    view = client.view(descriptor)
+    assert isinstance(view, memoryview) and view.readonly and bytes(view) == data
+    assert hashed == [len(data)]
+    assert connection.calls == []
+
+    connection.results["payload_release"] = {"released": True}
+    client.release(descriptor)
+    assert bytes(view) == data
+    client.view(descriptor)
+    assert hashed == [len(data), len(data)]
+    with pytest.raises(TypeError, match="SHM payload descriptor"):
+        client.view(object())  # type: ignore[arg-type]
+    access.close()
+
+
+def test_shm_reads_reject_corruption_and_expiry_unless_trusted(tmp_path: Any) -> None:
+    from urlab_client._exact_shm import ExactShmAccessError
+
+    data = b"payload-bytes"
+    client, descriptor, connection, access = _sealed_shm_descriptor(tmp_path, data)
+    corrupted = dataclasses.replace(descriptor, sha256="0" * 64)
+    with pytest.raises(ExactShmAccessError, match="SHA-256"):
+        client.read(corrupted, 0, 1)
+    trusting = DataClient(connection, verify_shm_digest=False)  # type: ignore[arg-type]
+    assert trusting.read(corrupted, 0, 7) == b"payload"
+    expired = dataclasses.replace(descriptor, _expires_at_monotonic=time.monotonic() - 1.0)
+    with pytest.raises(ExactShmAccessError, match="expired"):
+        client.read(expired, 0, 1)
     access.close()
 
 

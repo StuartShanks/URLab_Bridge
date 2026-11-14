@@ -49,10 +49,15 @@ question you would otherwise have to go and answer by hand.
 from __future__ import annotations
 
 import atexit
+import inspect
+import ipaddress
 import logging
 import os
+import re
 import socket
+import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import List, Mapping, Optional, Sequence, Tuple
 
@@ -66,9 +71,10 @@ from ._wire import (
     FLAG_URLABNET,
     FLAG_URLABSCENE,
 )
-from .connection import Connection, PendingResult
+from .connection import Connection
 from .data_client import DataClient
-from .render_client import RenderClient, RenderOwnerHandle
+from .errors import URLabTimeoutError
+from .render_client import OwnerLease, RenderClient, RenderOwnerHandle
 
 __all__ = [
     "RenderServer",
@@ -137,12 +143,28 @@ def free_port(start: int = DEFAULT_GRPC_PORT, *, host: str = "127.0.0.1",
     """First port at or above ``start`` that nothing is listening on.
 
     Inherently a hint, not a reservation: between the probe and the server's
-    bind another process could take it. That race is why :meth:`RenderServer.launch`
-    surfaces a bind failure as an early-exit :class:`RenderServerError` (with the
-    log tail saying "address in use") instead of hanging on the readiness wait.
+    bind another process could take it. :meth:`RenderServer.launch` therefore
+    never trusts the port alone: the server refuses to share it (no
+    ``SO_REUSEPORT``), exits on a bind failure, and readiness only succeeds
+    once the server answering the port reports the instance id this launch
+    gave it.
     """
     for offset in range(max(1, attempts)):
         port = start + offset
+        if not _port_open(host, port, timeout_s=0.15):
+            return port
+    raise RenderServerError(
+        f"no free TCP port in [{start}, {start + attempts}) on {host}"
+    )
+
+
+def _free_port_avoiding(start: int, host: str, taken: set, attempts: int = 64) -> int:
+    """:func:`free_port`, also skipping ports already promised to servers this
+    process is starting but which have not bound yet."""
+    for offset in range(max(1, attempts)):
+        port = start + offset
+        if port in taken:
+            continue
         if not _port_open(host, port, timeout_s=0.15):
             return port
     raise RenderServerError(
@@ -171,15 +193,72 @@ def _log_tail(path: Optional[str], lines: int = _LOG_TAIL_LINES) -> str:
         return ""
 
 
+_INSTANCE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+# Environment variables the plugin reads as per-instance network overrides. A
+# value inherited from the caller's shell would count as an explicit override
+# and survive the port derivation, so every server we launch would bind the same
+# port. The launcher passes the network shape on the command line instead, and
+# strips these from the inherited environment (an explicit ``env=`` entry still
+# wins).
+_INSTANCE_ENV_VARS = frozenset({
+    "URLAB_INSTANCE_ID",
+    "URLAB_INSTANCE_INDEX",
+    "URLAB_PORT_BASE",
+    "URLAB_PORT_STRIDE",
+    "URLAB_STEP_PORT",
+    "URLAB_STATE_PORT",
+    "URLAB_CAM_BASE_PORT",
+    "URLAB_BIND_ADDRESS",
+    "URLAB_RENDER_BUS_PORT",
+    "URLAB_BROADCAST_ON_RENDER_BUS",
+})
+
+
+def instance_env(env: Optional[Mapping[str, str]]) -> dict:
+    """The environment for a launched server: ours minus per-instance network
+    overrides, with ``env`` merged on top. Replacing the whole environment
+    instead would drop HOME/PATH/DISPLAY/XDG_RUNTIME_DIR and Unreal fails to
+    boot or to write its registry entry."""
+    merged = {k: v for k, v in os.environ.items() if k not in _INSTANCE_ENV_VARS}
+    if env:
+        merged.update({str(k): str(v) for k, v in env.items()})
+    return merged
+
+
+def _check_bind(bind: str) -> str:
+    """Validate a ``bind=`` address: an IP literal the sockets can bind."""
+    try:
+        ipaddress.ip_address(bind)
+    except ValueError:
+        raise ValueError(f"bind={bind!r} must be an IPv4/IPv6 address literal") from None
+    return bind
+
+
+def _bind_for_host(host: str) -> str:
+    """The interface to bind so that ``host`` (the address we dial) reaches it."""
+    if host == "localhost":
+        return "127.0.0.1"
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError(
+            f"host={host!r} is not an IP literal; pass bind= with the interface "
+            "address the server should listen on"
+        ) from None
+    return host
+
+
 def _check_flag_tokens(flag: str, tokens: Sequence[str]) -> None:
     """Reject a token the plugin's generated vocabulary does not declare.
 
     The farm launcher spent a release emitting three flags the plugin had
     deleted (blocker 2) because nothing checked. Checking against ``_wire`` is
     cheap and turns that class of bug into a ``ValueError`` at the call site.
+    A leading ``-`` negates a capability, as the plugin's parser allows.
     """
     allowed = set(FLAG_TOKENS.get(flag, ()))
-    unknown = [t for t in tokens if t not in allowed]
+    unknown = [t for t in tokens if t.removeprefix("-") not in allowed]
     if unknown:
         raise ValueError(
             f"-{flag}: unknown token(s) {unknown}; the wire schema declares "
@@ -187,19 +266,32 @@ def _check_flag_tokens(flag: str, tokens: Sequence[str]) -> None:
         )
 
 
+# Flags the plugin still recognises only to refuse the launch. Passing one would
+# boot a process that serves nothing, so they are rejected like deleted flags.
+_REFUSED_FLAGS = frozenset({"URLabDrive", "URLabSourceFind"})
+_REJECTED_FLAGS_LOWER = {name.lower(): name for name in DELETED_FLAGS | _REFUSED_FLAGS}
+
+
 def _check_extra_args(extra_args: Sequence[str]) -> None:
     """Refuse a command-line flag the plugin no longer parses.
 
     A deleted flag parses as nothing, so it produces a server that silently
     never serves -- exactly the failure this whole step exists to remove.
+    Unreal matches flag names case-insensitively, and so does this check.
     """
     for arg in extra_args:
         name = arg.lstrip("-").split("=", 1)[0]
-        if name in DELETED_FLAGS:
+        canonical = _REJECTED_FLAGS_LOWER.get(name.lower())
+        if canonical is not None:
             raise ValueError(
-                f"{arg!r} uses -{name}, which the plugin deleted: it parses as "
-                "nothing, so the server would boot without it. Use "
+                f"{arg!r} uses -{canonical}, which the plugin deleted or refuses: the "
+                "server would boot without serving. Use "
                 f"-{FLAG_URLABWORKFLOW} / -{FLAG_URLABCAPS} / -{FLAG_URLABNET}."
+            )
+        if name.lower() == FLAG_URLABNET.lower():
+            raise ValueError(
+                f"{arg!r}: -{FLAG_URLABNET} is owned by the launcher (ports, bind, "
+                "instance id); use the launch() parameters instead"
             )
 
 
@@ -218,6 +310,9 @@ def build_server_command(
     cam_max_height: Optional[int] = None,
     log_path: str = "",
     extra_args: Sequence[str] = (),
+    bind: str = "127.0.0.1",
+    instance_id: str = "",
+    parent_pid: Optional[int] = None,
 ) -> List[str]:
     """Assemble one render-server command line.
 
@@ -229,6 +324,10 @@ def build_server_command(
     ``target="editor"`` prepends the ``.uproject`` and appends ``-game``. That
     is the editor's standalone-game route, kept as a documented fallback rather
     than the default.
+
+    ``instance_id`` is reported back in the connect metadata, which is how
+    readiness proves the port is answered by this process. ``parent_pid`` makes
+    the server exit when that process dies, so a killed client cannot orphan it.
     """
     if workflow not in WORKFLOW_VALUES:
         raise ValueError(
@@ -253,8 +352,18 @@ def build_server_command(
     if target == "editor":
         cmd.append("-game")
 
-    net = (f"index={int(index)},step={int(step_port)},grpc={int(grpc_port)},"
-           "bind=127.0.0.1")
+    net_keys = []
+    if instance_id:
+        if not _INSTANCE_ID.fullmatch(instance_id):
+            raise ValueError(
+                f"instance_id={instance_id!r} must be 1-64 characters of [A-Za-z0-9_-]"
+            )
+        net_keys.append(f"id={instance_id}")
+    net_keys += [f"index={int(index)}", f"step={int(step_port)}",
+                 f"grpc={int(grpc_port)}", f"bind={_check_bind(bind)}"]
+    if parent_pid is not None:
+        net_keys.append(f"parent={int(parent_pid)}")
+    net = ",".join(net_keys)
     cmd += [
         f"-{FLAG_URLABWORKFLOW}={workflow}",
         f"-{FLAG_URLABCAPS}={','.join(caps)}",
@@ -300,10 +409,12 @@ class RenderServer:
     log_path: Optional[str] = None
     owns_process: bool = True
     process_group: int = 0
+    instance_id: str = ""
     _process: Optional[object] = field(default=None, repr=False)
     _connection: Optional[Connection] = field(default=None, repr=False)
     _client: Optional[RenderClient] = field(default=None, repr=False)
     _owner: Optional[RenderOwnerHandle] = field(default=None, repr=False)
+    _lease: Optional[OwnerLease] = field(default=None, repr=False)
     _scene_revision: str = field(default="", repr=False)
     _closed: bool = field(default=False, repr=False)
 
@@ -336,6 +447,8 @@ class RenderServer:
         model: Optional[str] = None,
         command: str = "grpc",
         data: str = "network",
+        bind: Optional[str] = None,
+        exit_with_parent: bool = True,
         _connect_session: bool = True,
     ) -> "RenderServer":
         """Spawn a render server and return it once it answers.
@@ -350,11 +463,71 @@ class RenderServer:
         over the wire, so the same call works for xml / mjb / mjz and reports a
         bad model as a load error rather than a silent boot failure.
 
+        ``bind`` is the interface the server listens on; it defaults to ``host``
+        (loopback unless you say otherwise). Pass ``bind="0.0.0.0"`` to serve
+        other machines: the server has no authentication. ``env`` is merged over
+        this process's environment. With ``exit_with_parent`` (default) the
+        server exits when this Python process dies, however it dies.
+
         Raises :class:`RenderServerError` if the process dies or never answers
         within ``timeout_s``; the message carries the tail of its log.
         """
         launcher = _launcher()  # lazy: urlab_farm imports urlab_client
+        server = cls._spawn(
+            launcher, target=target, binary=binary, project=project,
+            editor=editor, map_name=map_name, host=host, step_port=step_port,
+            grpc_port=grpc_port, index=index, auto_port=auto_port,
+            workflow=workflow, caps=caps, headless=headless,
+            cam_max_height=cam_max_height, extra_args=extra_args, env=env,
+            log_path=log_path, log_dir=log_dir, command=command, data=data,
+            bind=bind, exit_with_parent=exit_with_parent,
+        )
+        try:
+            if wait:
+                server.wait_ready(timeout_s=timeout_s)
+                if _connect_session:
+                    server.connect(recv_timeout_ms=recv_timeout_ms)
+                    server.attach_owner()
+                if model:
+                    if not _connect_session:
+                        raise ValueError("model loading requires a connected single server")
+                    server.load_any(model)
+        except BaseException:
+            # A half-started server is an orphan the caller never asked for.
+            server.close()
+            raise
+        return server
 
+    @classmethod
+    def _spawn(
+        cls,
+        launcher,
+        *,
+        target: str,
+        binary: Optional[str],
+        project: Optional[str],
+        editor: Optional[str],
+        map_name: Optional[str],
+        host: str,
+        step_port: Optional[int],
+        grpc_port: Optional[int],
+        index: int,
+        auto_port: bool,
+        workflow: str,
+        caps: Sequence[str],
+        headless: bool,
+        cam_max_height: Optional[int],
+        extra_args: Sequence[str],
+        env: Optional[Mapping[str, str]],
+        log_path: Optional[str],
+        log_dir: Optional[str],
+        command: str,
+        data: str,
+        bind: Optional[str],
+        exit_with_parent: bool,
+        avoid_ports: Sequence[int] = (),
+    ) -> "RenderServer":
+        """Start one server process and register it; does not wait."""
         if target == "packaged":
             exe = str(launcher.find_packaged_binary(binary, project=project))
             project_path: Optional[str] = None
@@ -376,17 +549,19 @@ class RenderServer:
             raise ValueError("grpc command transport cannot negotiate required SHM data")
         want_step = int(step_port if step_port is not None else 5559 + index * 10)
         want_grpc = int(grpc_port if grpc_port is not None else DEFAULT_GRPC_PORT + index)
+        bind_address = _check_bind(bind) if bind is not None else _bind_for_host(host)
         if auto_port:
-            want_step = free_port(want_step, host=host)
-            want_grpc = free_port(want_grpc, host=host)
-            if want_step == want_grpc:
-                want_grpc = free_port(want_grpc + 1, host=host)
+            taken = set(int(port) for port in avoid_ports)
+            want_step = _free_port_avoiding(want_step, host, taken)
+            taken.add(want_step)
+            want_grpc = _free_port_avoiding(want_grpc, host, taken)
         elif _port_open(host, want_step) or _port_open(host, want_grpc):
             raise RenderServerError(
                 f"one of {host}:{want_step}/{want_grpc} is already in use; pass other ports or "
                 "auto_port=True"
             )
 
+        instance_id = f"urlab-render-{uuid.uuid4().hex[:16]}"
         path = log_path or os.path.join(
             log_dir or launcher.default_log_dir(),
             f"urlab_render_{want_step}_{want_grpc}_{time.strftime('%Y%m%d_%H%M%S')}.log",
@@ -404,33 +579,22 @@ class RenderServer:
             cam_max_height=cam_max_height,
             log_path=path,
             extra_args=extra_args,
+            bind=bind_address,
+            instance_id=instance_id,
+            parent_pid=os.getpid() if exit_with_parent else None,
         )
-        proc = launcher.spawn_detached(cmd, path, env=env)
+        proc = launcher.spawn_detached(cmd, path, env=instance_env(env))
         server = cls(
             host=host, step_port=want_step, grpc_port=want_grpc,
             command=command, data=data, pid=proc.pid, target=target,
             argv=tuple(cmd), log_path=path, owns_process=True,
             process_group=proc.pid if os.name != "nt" else 0,
+            instance_id=instance_id,
             _process=proc,
         )
         _register(server)
-        logger.info("render server pid=%d %s:%d log=%s",
-                    proc.pid, host, server.command_port, path)
-
-        try:
-            if wait:
-                server.wait_ready(timeout_s=timeout_s)
-                if _connect_session:
-                    server.connect(recv_timeout_ms=recv_timeout_ms)
-                    server.attach_owner()
-                if model:
-                    if not _connect_session:
-                        raise ValueError("model loading requires a connected single server")
-                    server.load_any(model)
-        except BaseException:
-            # A half-started server is an orphan the caller never asked for.
-            server.close()
-            raise
+        logger.info("render server pid=%d %s:%d id=%s log=%s",
+                    proc.pid, host, server.command_port, instance_id, path)
         return server
 
     @classmethod
@@ -438,7 +602,7 @@ class RenderServer:
         cls,
         endpoint: str = "grpc://127.0.0.1:50051",
         *,
-        data: str = "network",
+        data: str = "auto",
         recv_timeout_ms: int = 10_000,
     ) -> "RenderServer":
         """Wrap a server at an exact ``tcp://`` or ``grpc://`` endpoint.
@@ -473,36 +637,52 @@ class RenderServer:
         :class:`RenderServerPool`, whose ``endpoints`` feed
         :class:`~urlab_client.RenderPool` directly.
 
-        Each instance also gets a distinct ``-URLabNet=index=`` so their ZMQ
-        ports do not collide with each other on one host.
+        Every process is started before any is waited on, and the readiness
+        waits run concurrently, so a pool cold-boots in about the time of one
+        server. If any server fails to start, or the optional ``model`` fails
+        to install, every server is terminated before the error propagates.
         """
         if count < 1:
             raise ValueError(f"count must be >= 1, got {count}")
+        launch_params = inspect.signature(cls.launch).parameters
+        unknown = sorted(set(kwargs) - set(launch_params))
+        if unknown:
+            raise TypeError(f"launch_pool() got unexpected keyword argument(s) {unknown}")
+        if "_connect_session" in kwargs:
+            raise TypeError("launch_pool() always leaves sessions to the pool")
         model = kwargs.pop("model", None)
+        wait = kwargs.pop("wait", True)
+        timeout_s = kwargs.pop("timeout_s", DEFAULT_READY_TIMEOUT_S)
+        recv_timeout_ms = kwargs.pop("recv_timeout_ms", 10_000)
+        if kwargs.get("log_path"):
+            raise ValueError("launch_pool() needs one log per server; pass log_dir instead")
+        spawn_kwargs = {
+            name: param.default for name, param in launch_params.items() if name in _SPAWN_KEYS
+        }
+        spawn_kwargs.update(kwargs)
         base_step = int(step_port if step_port is not None else 5559)
         base_grpc = int(grpc_port if grpc_port is not None else DEFAULT_GRPC_PORT)
+        launcher = _launcher()
         servers: List[RenderServer] = []
         try:
+            promised: List[int] = []
             for offset in range(count):
-                servers.append(cls.launch(
+                spawn_kwargs.update(
                     step_port=base_step + offset * 10, grpc_port=base_grpc + offset,
                     index=index + offset,
-                    _connect_session=False, **kwargs
-                ))
+                )
+                server = cls._spawn(launcher, avoid_ports=tuple(promised), **spawn_kwargs)
+                servers.append(server)
+                promised += [server.step_port, server.grpc_port]
+            if wait:
+                _wait_all_ready(servers, timeout_s)
+            farm = RenderServerPool(servers, recv_timeout_ms=recv_timeout_ms)
+            if model:
+                _install_model_on_pool(farm, model)
         except BaseException:
             for started in servers:
                 started.close()
             raise
-        farm = RenderServerPool(servers)
-        if model:
-            pool = farm.pool()
-            suffix = os.path.splitext(str(model))[1].lower()
-            if suffix == ".mjb": pool.install_mjb(open(model, "rb").read())
-            elif suffix == ".mjz": pool.install_mjz(open(model, "rb").read())
-            else:
-                from ._model_upload import flatten_model
-                text, paths = flatten_model(model)
-                pool.install_xml(text, assets={name: open(path, "rb").read() for name, path in paths.items()})
         return farm
 
     # -- readiness ---------------------------------------------------------
@@ -512,18 +692,20 @@ class RenderServer:
         timeout_s: float = DEFAULT_READY_TIMEOUT_S,
         poll_interval_s: float = 0.25,
     ) -> "RenderServer":
-        """Block until the server answers on its RPC port.
+        """Block until this server answers on its RPC port.
 
         Two things are watched, because they fail differently: the child process
-        (a crash-on-boot must not be waited out for three minutes) and the port
-        (the only signal that the bridge is actually listening). The registry
-        entry is *not* the gate -- UE writes it with ``ComputerName()`` as the
-        host and only advertises ``grpc`` when broadcasting, so it cannot
-        confirm the endpoint we are about to dial.
+        (a crash-on-boot must not be waited out for three minutes; the server
+        exits on a refused launch or a failed bind) and the port. An open port
+        alone does not prove anything about *which* process holds it, so for a
+        server we launched readiness also requires the connect metadata to carry
+        the instance id we gave it; any other answer is an error, not a wait.
+        The registry entry is *not* the gate: it is written on a heartbeat and
+        cannot confirm the endpoint we are about to dial.
         """
         deadline = time.monotonic() + max(0.0, timeout_s)
         while True:
-            if _port_open(self.host, self.command_port):
+            if _port_open(self.host, self.command_port) and self._answers_as_us():
                 return self
             if self.owns_process and self.pid and not self.is_alive():
                 raise RenderServerError(
@@ -540,6 +722,38 @@ class RenderServer:
                     log_path=self.log_path, log_tail=_log_tail(self.log_path),
                 )
             time.sleep(poll_interval_s)
+
+    def _answers_as_us(self) -> bool:
+        """Whether the server on our port completes a connect as our instance.
+
+        False while it is not yet answering connects (still booting). Raises
+        when a *different* instance answers: the port belongs to another
+        process, and waiting longer would only hand the caller that process.
+        """
+        if not self.instance_id:
+            return True
+        try:
+            connection = Connection(self.endpoint, data="network", timeout_ms=2_000)
+            try:
+                connection.connect()
+                metadata = connection.metadata
+            finally:
+                connection.close()
+        except Exception as exc:
+            logger.debug("readiness connect to %s not answered yet: %s", self.endpoint, exc)
+            return False
+        self._check_identity(metadata)
+        return True
+
+    def _check_identity(self, metadata) -> None:
+        reported = str(getattr(metadata, "instance_id", "") or "")
+        if self.instance_id and reported != self.instance_id:
+            raise RenderServerError(
+                f"{self.endpoint} is served by instance {reported!r}, not the "
+                f"{self.instance_id!r} this launch started (pid {self.pid or '?'}); "
+                "another process holds the port",
+                log_path=self.log_path, log_tail=_log_tail(self.log_path),
+            )
 
     def is_alive(self) -> bool:
         """True if the spawned process is still running (always True for an
@@ -575,9 +789,16 @@ class RenderServer:
                     timeout_ms=recv_timeout_ms,
                 )
                 connection.connect()
+                try:
+                    self._check_identity(connection.metadata)
+                except BaseException:
+                    connection.close()
+                    raise
                 if "render" in connection.metadata.services:
                     self._connection = connection
-                    self._client = RenderClient(connection, DataClient(connection))
+                    self._client = RenderClient(
+                        connection, DataClient(connection, verify_shm_digest=False)
+                    )
                     break
                 connection.close()
                 if time.monotonic() >= deadline:
@@ -587,16 +808,21 @@ class RenderServer:
                 time.sleep(0.05)
         return self._client
 
-    def attach_owner(self, ttl_s: float = 30.0) -> RenderOwnerHandle:
+    def attach_owner(self, ttl_s: float = 30.0, *, wait_timeout_s: float = 30.0) -> RenderOwnerHandle:
+        """Attach the render owner once and keep its lease renewed until close."""
         if self._owner is not None:
             return self._owner
-        claim = self.client.attach_owner(ttl_s)
-        if isinstance(claim, PendingResult):
-            claim = self.client.collect_attach(claim)
-        if isinstance(claim, PendingResult):
-            raise RenderServerError("render owner attach remained pending")
-        self._owner = claim.owner
+        try:
+            self._owner = self.client.claim_owner(ttl_s, wait_timeout_s=wait_timeout_s)
+        except URLabTimeoutError as exc:
+            raise RenderServerError(f"render owner attach did not complete: {exc}") from exc
+        self._lease = OwnerLease(self.client, self._owner, ttl_s)
         return self._owner
+
+    @property
+    def scene_revision(self) -> str:
+        """Revision of the scene this server's owner installed, or ``""``."""
+        return self._scene_revision
 
     @property
     def client(self) -> RenderClient:
@@ -607,7 +833,8 @@ class RenderServer:
     def endpoint(self) -> str:
         """Exact selected command URI consumed by ``Connection`` and ``RenderPool``."""
         scheme = "tcp" if self.command == "zmq" else "grpc"
-        return f"{scheme}://{self.host}:{self.command_port}"
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{scheme}://{host}:{self.command_port}"
 
     @property
     def command_port(self) -> int:
@@ -624,15 +851,15 @@ class RenderServer:
         text, paths = flatten_model(xml, asset_root=kwargs.pop("asset_root", None))
         assets = kwargs.pop("assets", None)
         if assets is None:
-            assets = {name: open(path, "rb").read() for name, path in paths.items()}
+            assets = {name: _read_bytes(path) for name, path in paths.items()}
         return self._install("install_xml", text, assets=assets, **kwargs)
 
     def load_mjb(self, mjb, **kwargs) -> Mapping[str, object]:
-        value = open(os.fspath(mjb), "rb").read() if isinstance(mjb, (str, os.PathLike)) else bytes(mjb)
+        value = _read_bytes(mjb) if isinstance(mjb, (str, os.PathLike)) else bytes(mjb)
         return self._install("install_mjb", value, **kwargs)
 
     def load_mjz(self, mjz, **kwargs) -> Mapping[str, object]:
-        value = open(os.fspath(mjz), "rb").read() if isinstance(mjz, (str, os.PathLike)) else bytes(mjz)
+        value = _read_bytes(mjz) if isinstance(mjz, (str, os.PathLike)) else bytes(mjz)
         return self._install("install_mjz", value, **kwargs)
 
     def load_any(self, path: str, **kwargs) -> None:
@@ -661,17 +888,24 @@ class RenderServer:
             return
         self._closed = True
         _unregister(self)
-        client, self._client = self._client, None
-        if client is not None:
-            try:
-                if self._owner is not None:
-                    client.release_owner(self._owner)
-            except (OSError, RuntimeError) as exc:
-                logger.debug("client close failed: %s", exc)
-        self._owner = None
-        connection, self._connection = self._connection, None
-        if connection is not None:
-            connection.close()
+        try:
+            lease, self._lease = self._lease, None
+            if lease is not None:
+                lease.stop()
+            client, self._client = self._client, None
+            if client is not None and self._owner is not None:
+                try:
+                    client.wait(client.release_owner(self._owner), wait_timeout_s=5.0)
+                except (OSError, RuntimeError) as exc:
+                    logger.debug("render owner release failed: %s", exc)
+            self._owner = None
+            connection, self._connection = self._connection, None
+            if connection is not None:
+                connection.close()
+        finally:
+            self._terminate_process()
+
+    def _terminate_process(self) -> None:
         if self.owns_process and self.pid:
             launcher = _launcher()
             if os.name != "nt" and self.process_group and self._process is not None:
@@ -698,8 +932,9 @@ class RenderServerPool:
     ``with`` block.
     """
 
-    def __init__(self, servers: Sequence[RenderServer]) -> None:
+    def __init__(self, servers: Sequence[RenderServer], *, recv_timeout_ms: int = 10_000) -> None:
         self._servers: List[RenderServer] = list(servers)
+        self._recv_timeout_ms = recv_timeout_ms
         self._pool = None
 
     @property
@@ -736,6 +971,7 @@ class RenderServerPool:
             from .pool import RenderPool
 
             kwargs.setdefault("data", self._servers[0].data)
+            kwargs.setdefault("recv_timeout_ms", self._recv_timeout_ms)
             if any(server.data != self._servers[0].data for server in self._servers):
                 raise RenderServerError("all managed pool servers must use one data policy")
             self._pool = RenderPool(self.endpoints, **kwargs)
@@ -756,6 +992,60 @@ class RenderServerPool:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+def _read_bytes(path) -> bytes:
+    with open(os.fspath(path), "rb") as handle:
+        return handle.read()
+
+
+def _install_model_on_pool(farm: "RenderServerPool", model) -> None:
+    """Broadcast one model file to every server of ``farm``, by extension.
+
+    The file is read before any session is opened, so a bad path fails without
+    touching the servers.
+    """
+    suffix = os.path.splitext(str(model))[1].lower()
+    if suffix in (".mjb", ".mjz"):
+        data = _read_bytes(model)
+        pool = farm.pool()
+        (pool.install_mjb if suffix == ".mjb" else pool.install_mjz)(data)
+        return
+    from ._model_upload import flatten_model
+    text, paths = flatten_model(model)
+    assets = {name: _read_bytes(path) for name, path in paths.items()}
+    farm.pool().install_xml(text, assets=assets)
+
+
+def _wait_all_ready(servers: Sequence[RenderServer], timeout_s: float) -> None:
+    """Wait for every server concurrently; raise the first failure after all
+    waits have finished, so no wait thread outlives the call."""
+    errors: List[BaseException] = []
+    lock = threading.Lock()
+
+    def wait_one(server: RenderServer) -> None:
+        try:
+            server.wait_ready(timeout_s=timeout_s)
+        except BaseException as exc:
+            with lock:
+                errors.append(exc)
+
+    threads = [
+        threading.Thread(target=wait_one, args=(server,), daemon=True,
+                         name=f"RenderServerReady-{server.command_port}")
+        for server in servers
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if errors:
+        raise errors[0]
+
+
+_SPAWN_KEYS = frozenset(inspect.signature(RenderServer._spawn).parameters) - {
+    "launcher", "avoid_ports",
+}
 
 
 # -- orphan protection ------------------------------------------------------

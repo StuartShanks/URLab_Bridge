@@ -179,5 +179,128 @@ def test_grant_ttl_is_bounded_and_target_validation_is_enforced(tmp_path):
         grant=publisher.issue_interaction_grant("viewer",.001); time.sleep(.003)
         with pytest.raises(RuntimeError,match="expired"): publisher._queue_interaction(_interaction_body(grant),("s",1))
         grant=publisher.issue_interaction_grant("viewer")
-        with pytest.raises(RuntimeError,match="target"): publisher._queue_interaction(_interaction_body(grant,9),("s",2))
+        assert publisher._queue_interaction(_interaction_body(grant,9),("s",2)) is None
+        completions=[]; publisher.service.complete_interaction=lambda *args: completions.append(args)
+        assert publisher.before_authoritative_step() == 0
+        assert completions == [(("s",2),None,"target_invalid")]
+    finally: publisher.close()
+
+
+def _completions(publisher):
+    completions=[]; publisher.service.complete_interaction=lambda *args: completions.append(args)
+    return completions
+
+
+def _wait_terminal(connection, ticket):
+    deadline=time.monotonic()+2; result=connection.execute(ticket)
+    while isinstance(result,PendingResult) and time.monotonic()<deadline:
+        time.sleep(.005); result=connection.execute(ticket)
+    return result
+
+
+def test_long_lived_session_ledger_is_bounded(tmp_path):
+    publisher,_,handler=_interaction_publisher(tmp_path)
+    try:
+        connection=Connection(publisher.service.command_uri,data="network"); connection.connect()
+        for _ in range(1100): _describe(connection)
+        grant=publisher.issue_interaction_grant("viewer-a")
+        for index in range(300):
+            ticket=connection.prepare("interaction_submit",_interaction_body(grant))
+            assert isinstance(connection.execute(ticket),PendingResult)
+            publisher.before_authoritative_step(source_time=index*.01)
+            publisher.after_authoritative_step(InteractionAppliedFrame(index+1,7,index*.01))
+            assert _wait_terminal(connection,ticket)["frame_id"] == index+1
+        ledger=publisher.service._ledgers[connection.metadata.session_id]
+        assert len(ledger.entries) <= 256 and len(publisher._interaction_records) <= 256
+        assert len(handler.batches) == 300
+        connection.close()
+    finally: publisher.close()
+
+
+def test_expired_grants_do_not_hold_capacity(tmp_path):
+    publisher,_,_=_interaction_publisher(tmp_path)
+    try:
+        for index in range(32): publisher.issue_interaction_grant(f"viewer-{index}",.001)
+        time.sleep(.005)
+        publisher.issue_interaction_grant("fresh")
+        assert publisher.interaction_grant_count == 1
+    finally: publisher.close()
+
+
+def test_interaction_id_retry_applies_once(tmp_path):
+    publisher,_,handler=_interaction_publisher(tmp_path)
+    try:
+        grant=publisher.issue_interaction_grant("viewer-a")
+        connection=Connection(publisher.service.command_uri,data="network"); connection.connect()
+        body=_interaction_body(grant)
+        first=connection.prepare("interaction_submit",body); retry=connection.prepare("interaction_submit",body)
+        assert isinstance(connection.execute(first),PendingResult)
+        assert isinstance(connection.execute(retry),PendingResult)
+        assert publisher.before_authoritative_step(source_time=.5)==1
+        publisher.after_authoritative_step(InteractionAppliedFrame(3,7,.51))
+        assert _wait_terminal(connection,first) == _wait_terminal(connection,retry)
+        late=connection.prepare("interaction_submit",body)
+        assert connection.execute(late)["frame_id"] == 3
+        assert publisher.before_authoritative_step(source_time=.6)==0 and len(handler.batches)==1
+        changed=dict(body); changed["wrench"]=dict(body["wrench"],force_n=[9.0,9.0,9.0])
+        with pytest.raises(Exception,match="interaction_id"):
+            connection.execute(connection.prepare("interaction_submit",changed))
+        connection.close()
+    finally: publisher.close()
+
+
+def test_held_wrench_duration_channel_and_revoke(tmp_path):
+    publisher,_,handler=_interaction_publisher(tmp_path)
+    try:
+        grant=publisher.issue_interaction_grant("viewer-a")
+        held=InteractionWrench.hold(1,(1,0,0),duration_s=.05)
+        publisher._queue_interaction({"grant":grant.to_wire(),"wrench":held.to_wire()},("s",1))
+        counts=[]
+        for index in range(10):
+            counts.append(publisher.before_authoritative_step(source_time=1+index*.01))
+            publisher.after_authoritative_step(InteractionAppliedFrame(index+1,7,1+index*.01))
+        assert counts == [1,1,1,1,1,0,0,0,0,0] and publisher.interaction_hold_count == 0
+        handler.batches.clear()
+        drag=InteractionWrench.hold(1,(10,0,0),duration_s=5,channel="drag")
+        publisher._queue_interaction({"grant":grant.to_wire(),"wrench":drag.to_wire()},("s",2))
+        publisher.before_authoritative_step(source_time=2); publisher.after_authoritative_step(InteractionAppliedFrame(20,7,2))
+        update=drag.renewed(force_n=(20,0,0))
+        publisher._queue_interaction({"grant":grant.to_wire(),"wrench":update.to_wire()},("s",3))
+        publisher.before_authoritative_step(source_time=2.01); publisher.after_authoritative_step(InteractionAppliedFrame(21,7,2.01))
+        assert [[w.force_n[0] for _,w in batch] for batch in handler.batches] == [[10.0],[20.0]]
+        assert publisher.interaction_hold_count == 1
+        assert publisher.revoke_interaction_grant(grant.grant_token) is True
+        assert publisher.interaction_hold_count == 0
+        assert publisher.before_authoritative_step(source_time=2.02) == 0
+    finally: publisher.close()
+
+
+def test_release_ends_hold_and_abort_does_not_wedge(tmp_path):
+    publisher,_,handler=_interaction_publisher(tmp_path)
+    try:
+        grant=publisher.issue_interaction_grant("viewer-a"); completions=_completions(publisher)
+        drag=InteractionWrench.hold(1,(10,0,0),duration_s=5,channel="drag")
+        publisher._queue_interaction({"grant":grant.to_wire(),"wrench":drag.to_wire()},("s",1))
+        assert publisher.before_authoritative_step(source_time=0) == 1
+        publisher.abort_authoritative_step()
+        assert completions[-1] == (("s",1),None,"apply_failed")
+        assert publisher.before_authoritative_step(source_time=.01) == 1
+        publisher.after_authoritative_step(InteractionAppliedFrame(2,7,.01))
+        release=InteractionWrench.release(1,"drag")
+        publisher._queue_interaction({"grant":grant.to_wire(),"wrench":release.to_wire()},("s",2))
+        assert publisher.before_authoritative_step(source_time=.02) == 1
+        publisher.after_authoritative_step(InteractionAppliedFrame(3,7,.02))
+        assert publisher.interaction_hold_count == 0
+        assert publisher.before_authoritative_step(source_time=.03) == 0
+        assert handler.finished == ["cleanup"]*3
+    finally: publisher.close()
+
+
+def test_session_retire_drops_unsettled_interactions(tmp_path):
+    publisher,_,handler=_interaction_publisher(tmp_path)
+    try:
+        grant=publisher.issue_interaction_grant("viewer-a")
+        publisher._queue_interaction(_interaction_body(grant),("gone",1))
+        publisher._retire_interaction_session("gone")
+        assert publisher.before_authoritative_step() == 0 and handler.batches == []
     finally: publisher.close()

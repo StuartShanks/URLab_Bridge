@@ -2,9 +2,14 @@
 
 Typed Python clients for Unreal Robotics Lab. Python 3.11 or 3.12 is required.
 
+**New here? Start with [docs/getting_started.md](docs/getting_started.md)**: install with uv,
+connect to a render server, and render MuJoCo scenes in Unreal with a drop-in
+`mujoco.Renderer` replacement or the typed API. `examples/quickstart.py` is the runnable version.
+
 ```bash
 uv sync
 uv sync --extra grpc       # gRPC command transport
+uv sync --extra zstd       # compressed frame transfer over the network
 uv sync --extra dev        # tests and schema checks
 ```
 
@@ -47,7 +52,7 @@ For the approved heightfield and checker-textured deformable scene, run `uv run 
 
 ## Repository layout
 
-- `src/urlab_client/` — typed clients, transports, publishers, and readers.
+- `src/urlab_client/` — typed clients, publishers, and readers.
 - `src/urlab_farm/` — process and registry management.
 - `wire/` — the vendored protocol schema and lock.
 - `tests/integration/` — live typed service acceptance tests.

@@ -12,6 +12,9 @@ _DNS_HOST = re.compile(
     r"(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z"
 )
+_RESOLVER_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*\Z")
+_GRPC_RESOLVER_SCHEMES = frozenset({"dns", "ipv4", "ipv6", "unix", "unix-abstract", "vsock"})
+_NON_GRPC_SCHEMES = frozenset({"tcp", "grpc", "shm", "zmq", "http", "https", "ws", "wss"})
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,27 @@ class CommandEndpoint:
     scheme: str
     host: str
     port: int
+    target: str | None = None
+
+    @classmethod
+    def from_grpc_target(cls, target: str) -> "CommandEndpoint":
+        """Wrap an explicit gRPC name-resolver target URI for ``grpc.insecure_channel``."""
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError("gRPC target must be a non-empty resolver URI")
+        if any(character.isspace() or ord(character) < 32 for character in target):
+            raise ValueError("gRPC target must not contain whitespace or control characters")
+        if "?" in target or "#" in target:
+            raise ValueError("gRPC target must not contain a query or fragment")
+        if ":" not in target:
+            raise ValueError("gRPC target requires a resolver scheme")
+        resolver_scheme, rest = target.split(":", 1)
+        if not _RESOLVER_SCHEME.fullmatch(resolver_scheme) or not rest or rest in {"//", "///"}:
+            raise ValueError(f"invalid gRPC target {target!r}")
+        if resolver_scheme.lower() in {"tcp", "shm", "zmq"}:
+            raise ValueError(f"{resolver_scheme}:// is not a gRPC resolver target")
+        if resolver_scheme.lower() == "grpc":
+            return cls.parse(target)
+        return cls(scheme="grpc", host="", port=0, target=target)
 
     @classmethod
     def parse(cls, uri: str) -> "CommandEndpoint":
@@ -30,6 +54,8 @@ class CommandEndpoint:
             raise ValueError("command endpoint must not contain whitespace or control characters")
         if "?" in uri or "#" in uri:
             raise ValueError("command endpoint must not contain a query or fragment")
+        if uri[:5].lower() == "grpc+":
+            return cls.from_grpc_target(uri[5:])
         try:
             parsed = urlsplit(uri)
         except ValueError as exc:
@@ -39,6 +65,10 @@ class CommandEndpoint:
         scheme = parsed.scheme.lower()
         if scheme == "shm":
             raise ValueError("shm:// is a data path, not a command endpoint; use tcp://")
+        if scheme not in _NON_GRPC_SCHEMES and (
+            scheme in _GRPC_RESOLVER_SCHEMES or uri[len(parsed.scheme):].startswith(":///")
+        ):
+            return cls.from_grpc_target(uri)
         if scheme not in {"tcp", "grpc"}:
             raise ValueError("command endpoint scheme must be tcp:// or grpc://")
         if parsed.username is not None or parsed.password is not None:
@@ -80,7 +110,9 @@ class CommandEndpoint:
 
     @property
     def adapter_target(self) -> str:
-        """``host:port`` form consumed by a command adapter."""
+        """Target string consumed by a command adapter."""
+        if self.target is not None:
+            return self.target
         try:
             ipaddress.IPv6Address(self.host)
         except ValueError:
@@ -89,4 +121,6 @@ class CommandEndpoint:
 
     @property
     def canonical_uri(self) -> str:
+        if self.target is not None:
+            return self.target
         return f"{self.scheme}://{self.adapter_target}"

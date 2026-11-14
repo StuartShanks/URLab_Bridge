@@ -85,6 +85,7 @@ def encode_pose_frame(header: Mapping[str, Any], payload: bytes,
     _nonnegative_i64(value["clock_epoch"], "clock_epoch")
     if has_time and (type(value["source_time"]) not in (int, float) or not math.isfinite(float(value["source_time"]))):
         raise ValueError("source_time must be finite")
+    if has_time: value["source_time"] = float(value["source_time"])
     value["payload"] = payload
     if visualization is not None: value["visualization"] = _validate_visualization(visualization)
     return msgpack.packb(value, use_bin_type=True)
@@ -99,6 +100,7 @@ def decode_pose_frame(encoded: bytes, *, expected_payload_bytes: int | None = No
     visualization = value.pop("visualization", None)
     # Encoding performs every identity/type/presence validation.
     encode_pose_frame(value, payload, visualization)
+    if value.get("has_source_time") is True: value["source_time"] = float(value["source_time"])
     if expected_payload_bytes is not None and len(payload) != expected_payload_bytes:
         raise ValueError("pose payload length does not match the installed source")
     value["payload"] = payload

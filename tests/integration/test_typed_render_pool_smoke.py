@@ -1,3 +1,17 @@
+# Copyright (c) 2026 Jonathan Embley-Riches. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Opt-in two-process typed RenderPool smoke over ZMQ network data."""
 from __future__ import annotations
 
@@ -10,7 +24,6 @@ import pytest
 from urlab_client import RenderPoolError, RenderServer
 from urlab_client.camera_monitor_feed import publish_camera_preview
 from urlab_farm import launcher
-
 
 _BINARY = os.environ.get("URLAB_RENDER_SERVER")
 _TARGET = os.environ.get("URLAB_RENDER_TARGET", "packaged")
@@ -94,7 +107,7 @@ def test_two_worker_pool_parallel_named_camera_capture(tmp_path: Path) -> None:
             pixels = result.data
             chromatic = sum(max(pixels[index:index + 3]) - min(pixels[index:index + 3]) > 20
                             for index in range(0, len(pixels), 4))
-            distinct = len({pixels[index:index + 3] for index in range(0, len(pixels), 4)})
+            distinct = len({bytes(pixels[index:index + 3]) for index in range(0, len(pixels), 4)})
             assert chromatic > 100 and distinct > 100, (
                 result.metadata["name"], chromatic, distinct)
             for index, count in enumerate(_scene_pixel_evidence(result.data, 96, 64)):

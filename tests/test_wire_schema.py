@@ -92,10 +92,9 @@ def test_python_descriptors_match_the_locked_digests():
     lock = _lock(lock_path)
     pytest.importorskip("google.protobuf", reason="protobuf runtime not installed")
 
-    from urlab_client.transports._dmenv import (  # noqa: PLC0415 - optional dep
-        dm_env_rpc_pb2,
-        urlab_dm_env_rpc_pb2,
-    )
+    from urlab_client.transports._dmenv import load_stubs  # noqa: PLC0415 - optional dep
+
+    dm_env_rpc_pb2, _, urlab_dm_env_rpc_pb2 = load_stubs()
 
     for module, key in (
         (urlab_dm_env_rpc_pb2, "urlab_dm_env_rpc"),
@@ -191,3 +190,38 @@ def test_the_conventions_are_stated(schema):
     assert conventions["quaternion"] == "wxyz"
     assert conventions["units"]["length"] == "metre"
     assert conventions["serialisation"] == "msgpack"
+
+
+def test_op_permissions_are_the_per_op_declarations(schema):
+    """Every gated active op carries its declared permission, and nothing else."""
+    from urlab_client._wire import generated
+
+    declared = {
+        message["op"]: message["permission"]
+        for message in schema["messages"].values()
+        if isinstance(message, dict)
+        and message.get("typed_dispatch") == "active"
+        and message["permission"] != "none"
+    }
+    assert generated.OP_PERMISSIONS == declared
+    assert set(generated.OP_PERMISSIONS) <= generated.ACTIVE_TYPED_OPS
+
+
+def test_dispatcher_and_typed_op_errors_match_schema(schema):
+    """Generated dispatcher and per-op error tables match urlab_wire.yaml."""
+    from urlab_client._wire import generated
+
+    expected_dispatcher = frozenset(
+        entry["code"] for entry in schema.get("dispatcher_errors", [])
+    )
+    assert generated.DISPATCHER_ERRORS == expected_dispatcher
+    assert "session_expired" in generated.DISPATCHER_ERRORS
+    assert "boot_mismatch" in generated.DISPATCHER_ERRORS
+    assert "server_schema_error" in generated.DISPATCHER_ERRORS
+
+    expected_typed = {
+        message["op"]: tuple(entry["code"] for entry in message.get("errors", []))
+        for message in schema["messages"].values()
+        if isinstance(message, dict) and message.get("typed_dispatch") == "active"
+    }
+    assert generated.TYPED_OP_ERRORS == expected_typed

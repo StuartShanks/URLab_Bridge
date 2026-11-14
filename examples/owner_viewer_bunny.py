@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Run MuJoCo's deformable bunny in Python and display it in one URLab viewer.
 
-From URLab_Bridge: uv run python examples/owner_viewer_bunny.py
-Press Ctrl-C to stop. Use --duration 10 for a finite run, or --launcher/--xml
-to select another packaged viewer or a flex-only MJCF scene. The press box is
+From URLab_Bridge:
+  uv run python examples/owner_viewer_bunny.py --launcher /abs/StagedBuilds/Linux/URLabTest.sh
+(or set URLAB_RENDER_SERVER instead of --launcher). Press Ctrl-C to stop. Use
+--duration 10 for a finite run, or --xml to select a flex-only MJCF scene. The press box is
 removed; one fixed directional light and one orbiting spotlight illuminate it.
 """
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import argparse
 import io
 import math
+import os
 import time
 import xml.etree.ElementTree as ET
 import zipfile
@@ -27,8 +29,7 @@ from urlab_client.render_client import poses_from_mjdata
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_XML = ROOT / "UnrealRoboticsLab/third_party/MuJoCo/src/model/flex/bunny.xml"
-DEFAULT_LAUNCHER = (ROOT / "audit_docs/implementation_runs/geometry_demo_package_20260923"
-                    / "StagedBuilds/Linux/URLabTest.sh")
+DEFAULT_LAUNCHER = os.environ.get("URLAB_RENDER_SERVER")
 
 
 def frame_from_data(model: mujoco.MjModel, data: mujoco.MjData,
@@ -84,13 +85,13 @@ def light_test_scene(source_xml: str, asset_paths: dict[str, str],
                   ambient="0 0 0", diffuse="0 0 0", specular="0 0 0")
     ET.SubElement(worlds[0], "light", name="key_directional", directional="true",
                   pos="0 0 2", dir="-.5 0 -1", diffuse=".8 .8 .8",
-                  specular=".15 .15 .15", intensity="1.5", castshadow="true")
+                  specular=".15 .15 .15", intensity="20000", castshadow="true")
     orbit = ET.SubElement(worlds[0], "body", name="orbit_spot", mocap="true",
                           pos="1.25 .35 1.2")
     ET.SubElement(orbit, "light", name="orbit_spotlight", pos="0 0 0",
                   dir="-1 0 -.8", cutoff="38", exponent="3",
                   diffuse=".8 .8 .8", specular=".1 .1 .1",
-                  intensity="12", castshadow="true")
+                  intensity="160000", castshadow="true")
     asset = root.find("asset")
     if asset is None:
         asset = ET.SubElement(root, "asset")
@@ -148,7 +149,9 @@ def set_orbit_light(model: mujoco.MjModel, data: mujoco.MjData, seconds: float) 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xml", type=Path, default=DEFAULT_XML)
-    parser.add_argument("--launcher", type=Path, default=DEFAULT_LAUNCHER)
+    parser.add_argument("--launcher", type=Path,
+                        default=Path(DEFAULT_LAUNCHER) if DEFAULT_LAUNCHER else None,
+                        help="packaged URLabTest.sh launcher (default: $URLAB_RENDER_SERVER)")
     parser.add_argument("--duration", type=float, default=0, help="seconds; 0 runs until Ctrl-C")
     parser.add_argument("--fps", type=float, default=60)
     parser.add_argument("--pause-physics", action="store_true",
@@ -160,6 +163,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.fps <= 0 or not math.isfinite(args.fps) or args.duration < 0 or not math.isfinite(args.duration):
         parser.error("--fps must be positive and --duration nonnegative; both must be finite")
+    if args.launcher is None:
+        parser.error("pass --launcher or set URLAB_RENDER_SERVER to a packaged URLabTest.sh")
     xml_path, launcher = args.xml.resolve(), args.launcher.resolve()
     if not xml_path.is_file() or not launcher.is_file():
         parser.error(f"model or viewer launcher missing: {xml_path}, {launcher}")

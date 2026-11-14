@@ -30,10 +30,10 @@ from __future__ import annotations
 
 import concurrent.futures
 import copy
+import ipaddress
 import json
 import logging
 import os
-import time
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import (
@@ -49,8 +49,10 @@ from .discovery import (
     parse_host_port,
 )
 from .connection import Connection, PendingResult
+from .connection_endpoint import CommandEndpoint
 from .data_client import DataClient
 from .render_client import (
+	OwnerLease,
 	RenderClient,
 	RenderCaptureHandle,
 	RenderOwnerHandle,
@@ -72,8 +74,8 @@ class RenderPoolError(RuntimeError):
     """One or more instances failed during a pool operation.
 
     ``failures`` maps the failed endpoint string to the exception it raised.
-    Because the transport auto-reconnects a dropped stream, most blips self-heal;
-    a hard failure surfaces here so the caller can retry the frame.
+    A session does not survive a server restart (its boot identity changes), so
+    a failed endpoint stays failed: rebuild the pool to replace it.
     """
 
     def __init__(self, message: str, failures: Dict[str, BaseException]):
@@ -90,24 +92,45 @@ class InstanceSpec:
     gRPC because that is what a bare ``host:port`` has always meant here.
     """
 
-    host: str
+    host: str = ""
     port: int = DEFAULT_GRPC_PORT
     scheme: str = "grpc"
+    target: Optional[str] = None
+
+    @classmethod
+    def from_grpc_target(cls, target: str) -> "InstanceSpec":
+        endpoint = CommandEndpoint.from_grpc_target(target)
+        return cls(host="", port=0, scheme="grpc", target=endpoint.adapter_target)
 
     @property
     def endpoint(self) -> str:
-        return f"{self.host}:{self.port}"
+        if self.target is not None:
+            return self.target
+        return f"{_host_literal(self.host)}:{self.port}"
 
     @property
     def uri(self) -> str:
         """The full endpoint URI, which is what picks the transport."""
-        return f"{self.scheme}://{self.host}:{self.port}"
+        if self.target is not None:
+            return CommandEndpoint.from_grpc_target(self.target).canonical_uri
+        return f"{self.scheme}://{self.endpoint}"
 
     def command_uri(self) -> str:
+        if self.target is not None:
+            return CommandEndpoint.from_grpc_target(self.target).canonical_uri
         scheme = "tcp" if self.scheme == "zmq" else self.scheme
         if scheme not in {"tcp", "grpc"}:
             raise ValueError(f"pool endpoint {self.uri!r} has no supported command scheme")
-        return f"{scheme}://{self.host}:{self.port}"
+        return CommandEndpoint.parse(f"{scheme}://{self.endpoint}").canonical_uri
+
+
+def _host_literal(host: str) -> str:
+    """``host`` as it appears in a URI authority: IPv6 literals are bracketed."""
+    try:
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return host
+    return f"[{host}]"
 
 
 def parse_endpoints(spec: Union[str, Sequence[EndpointLike]]) -> List[InstanceSpec]:
@@ -139,6 +162,14 @@ def parse_endpoints(spec: Union[str, Sequence[EndpointLike]]) -> List[InstanceSp
             out.append(InstanceSpec(str(host), int(port)))
         else:
             text = str(it)
+            if text[:5].lower() == "grpc+" or ":///" in text or (
+                ":" in text
+                and "://" not in text
+                and text.split(":", 1)[0].lower() in {"dns", "ipv4", "ipv6", "unix", "unix-abstract", "vsock"}
+            ):
+                ep = CommandEndpoint.parse(text)
+                out.append(InstanceSpec(host="", port=0, scheme="grpc", target=ep.adapter_target))
+                continue
             scheme = text.split("://", 1)[0] if "://" in text else "grpc"
             host, port = parse_host_port(text, default_port=DEFAULT_GRPC_PORT)
             out.append(InstanceSpec(host, int(port), scheme))
@@ -203,7 +234,7 @@ class PoolCameraResult:
     endpoint: str
     frame: Mapping[str, Any]
     metadata: Mapping[str, Any]
-    data: bytes
+    data: bytes | memoryview
 
 
 @dataclass(slots=True)
@@ -213,6 +244,7 @@ class _RenderEndpointState:
     connection: Connection | None = None
     client: RenderClient | None = None
     owner: RenderOwnerHandle | None = None
+    lease: OwnerLease | None = None
     scene_revision: str = ""
 
 
@@ -220,9 +252,9 @@ class RenderPool:
     """N URLab instances addressed together.
 
     As a class it can discover endpoints. As an instance it holds N render
-    endpoints and matches :class:`~urlab_client.RenderClient`'s
-    ``load_*`` / ``render`` / ``reset`` surface, fanning each call across every
-    endpoint concurrently and splitting the cameras between them.
+    endpoints and mirrors :class:`~urlab_client.RenderClient`'s typed surface
+    (``install_*`` / ``submit_*`` / ``collect``), broadcasting installs to every
+    endpoint concurrently and splitting each capture's cameras between them.
 
     Cooperative legacy instance leases are intentionally absent; each endpoint
     uses the typed render-owner authority carried by its ``RenderClient``.
@@ -265,8 +297,21 @@ class RenderPool:
         recv_timeout_ms: int = 10_000,
         data: str = "auto",
     ) -> None:
-        """Record endpoints without connecting or claiming render ownership."""
+        """Record endpoints without connecting or claiming render ownership.
+
+        Every endpoint must name a distinct server: per-endpoint state, capture
+        parts and results are keyed by the endpoint, so a duplicate would make
+        one worker's job overwrite the other's and leak its server-side capture.
+        """
         self._specs = parse_endpoints(list(instances))
+        seen: Dict[str, str] = {}
+        for spec in self._specs:
+            key = spec.command_uri().lower()
+            if key in seen:
+                raise ValueError(
+                    f"duplicate pool endpoint {spec.uri!r} (same server as {seen[key]!r})"
+                )
+            seen[key] = spec.uri
         self._recv_timeout_ms = recv_timeout_ms
         self._data_policy = data
         self._states = [
@@ -324,8 +369,15 @@ class RenderPool:
             )
             try:
                 connection.connect()
+                if "render" not in connection.metadata.services:
+                    raise RuntimeError(
+                        f"{state.spec.uri} does not advertise the render service "
+                        f"(services: {sorted(connection.metadata.services)})"
+                    )
                 state.connection = connection
-                state.client = RenderClient(connection, DataClient(connection))
+                state.client = RenderClient(
+                    connection, DataClient(connection, verify_shm_digest=False)
+                )
             except BaseException:
                 connection.close()
                 raise
@@ -341,14 +393,8 @@ class RenderPool:
 
         def attach(state: _RenderEndpointState) -> None:
             assert state.client is not None
-            claim = state.client.attach_owner(ttl_s)
-            deadline = time.monotonic() + 30.0
-            while isinstance(claim, PendingResult) and time.monotonic() < deadline:
-                time.sleep(0.01)
-                claim = state.client.collect_attach(claim)
-            if isinstance(claim, PendingResult):
-                raise TimeoutError("render owner attach remained pending for 30 seconds")
-            state.owner = claim.owner
+            state.owner = state.client.claim_owner(ttl_s)
+            state.lease = OwnerLease(state.client, state.owner, ttl_s)
 
         failures = self._parallel(attach, "attach_owners")
         if failures:
@@ -495,13 +541,20 @@ class RenderPool:
             part = associations[state.spec.uri][1]
             assert state.client is not None
             terminal: Mapping[str, Any] | None = None
-            payload_released = False
             try:
                 terminal = state.client.wait_capture(part.handle, wait_timeout_s=wait_timeout_s)
                 if terminal.get("state") != "succeeded":
                     raise RuntimeError(f"capture ended in {terminal.get('state')}: {terminal.get('message', '')}")
-                blob = state.client.read_capture_payload(terminal, wait_timeout_s=wait_timeout_s)
+                blob = memoryview(
+                    state.client.read_capture_payload(terminal, wait_timeout_s=wait_timeout_s)
+                )
                 materialization = terminal["materialization"]
+                returned = tuple(str(metadata["name"]) for metadata in materialization["cameras"])
+                if sorted(returned) != sorted(part.camera_names):
+                    raise RuntimeError(
+                        f"capture returned cameras {list(returned)}, expected "
+                        f"{list(part.camera_names)}"
+                    )
                 values = []
                 for metadata in materialization["cameras"]:
                     start = int(metadata["byte_offset"])
@@ -510,16 +563,16 @@ class RenderPool:
                         state.spec.uri,
                         MappingProxyType(dict(terminal["frame"])),
                         MappingProxyType(dict(metadata)),
-                        blob[start:start + length],
+                        blob[start:start + length],  # zero-copy view
                     ))
-                state.client.release_capture_payload(terminal, wait_timeout_s=wait_timeout_s)
-                payload_released = True
                 return values
             finally:
-                if terminal is not None and terminal.get("state") == "succeeded" and not payload_released:
-                    try: state.client.release_capture_payload(terminal, wait_timeout_s=wait_timeout_s)
-                    except BaseException: pass
-                try: state.client.release_capture(part.handle)
+                # render_capture_release frees the capture payload on the server too,
+                # so no separate payload_release round trip is needed; the release
+                # itself runs on a background worker, off this frame's critical path.
+                if terminal is not None:
+                    state.client.forget_capture_payload(terminal)
+                try: state.client.release_capture_async(part.handle)
                 except BaseException: pass
 
         results, failures = self._parallel_results(
@@ -574,20 +627,16 @@ class RenderPool:
         self._parallel(cleanup, "submit rollback", states=states)
 
     def _release_owner_if_any(self, state: _RenderEndpointState) -> None:
+        lease, state.lease = state.lease, None
+        if lease is not None: lease.stop()
         if state.client is not None and state.owner is not None:
             try: self._wait_reply(state, state.client.release_owner(state.owner))
             finally: state.owner = None; state.scene_revision = ""
 
     @staticmethod
     def _wait_reply(state: _RenderEndpointState, result: Any, timeout_s: float = 30.0) -> Any:
-        assert state.connection is not None
-        deadline = time.monotonic() + timeout_s
-        while isinstance(result, PendingResult):
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"{result.ticket.op} remained pending for {timeout_s:g} seconds")
-            time.sleep(min(0.01, max(0.0, deadline - time.monotonic())))
-            result = state.connection.execute(result.ticket)
-        return result
+        assert state.client is not None
+        return state.client.wait(result, wait_timeout_s=timeout_s)
 
     def _parallel(self, fn: Callable[[_RenderEndpointState], Any], opname: str, *, states=None, require_connected=True) -> Dict[str, BaseException]:
         _, failures = self._parallel_results(fn, opname, states=states, require_connected=require_connected)
@@ -595,7 +644,7 @@ class RenderPool:
 
     def _parallel_results(self, fn, opname: str, *, states=None, require_connected=True):
         if require_connected: self._require_connected()
-        selected = list(states or self._states)
+        selected = list(self._states if states is None else states)
         futures = {state.executor.submit(fn, state): state for state in selected}
         results, failures = {}, {}
         for future, state in futures.items():
@@ -652,11 +701,6 @@ class RenderPool:
 
     def __exit__(self, *exc: Any) -> None:
         self.close()
-
-
-#: The render-oriented name for the same pool. One class, two names -- kept
-#: because the two spellings read differently at a call site ("lease me an
-#: instance" vs "render across the farm"), not because there are two behaviours.
 
 
 __all__ = [

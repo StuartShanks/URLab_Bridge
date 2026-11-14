@@ -1,3 +1,17 @@
+# Copyright (c) 2026 Jonathan Embley-Riches. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """External typed neutral-source smoke; contains no MuJoCo model or kinematics path."""
 from __future__ import annotations
 
@@ -12,7 +26,7 @@ import pytest
 
 from urlab_client import Connection, DataClient, RenderClient, RenderServer
 from urlab_client.connection import PendingResult
-
+from urlab_client.errors import URLabRPCError
 
 _BINARY = os.environ.get("URLAB_RENDER_SERVER")
 _TARGET = os.environ.get("URLAB_RENDER_TARGET", "packaged")
@@ -214,7 +228,7 @@ def test_neutral_cartesian_rgb_capture_without_physics_model(
                     pixels[index] > pixels[index + 2] + 30):
                 red_halves[(pixel_index % 96) >= 48] += 1
         channels = tuple(max(pixels[channel::4]) for channel in range(3))
-        unique_rgb = len({pixels[index:index + 3] for index in range(0, len(pixels), 4)})
+        unique_rgb = len({bytes(pixels[index:index + 3]) for index in range(0, len(pixels), 4)})
         if scene_kind == "emission_no_light_probe":
             assert red_halves[1] > 10, (red, red_halves, channels, unique_rgb)
         else:
@@ -232,11 +246,11 @@ def test_neutral_cartesian_rgb_capture_without_physics_model(
         assert background > 10, (background, channels, unique_rgb)
 
         if scene_kind == "lit":
-            with pytest.raises(Exception):
+            with pytest.raises(URLabRPCError):
                 _wait(connection, client.patch_scene(replace(owner, _token="invalid-token"),
                     revision, {"environment": {"ambient_intensity": 0.2}}))
             # A rejected late patch item cannot mutate an earlier valid item.
-            with pytest.raises(Exception):
+            with pytest.raises(URLabRPCError):
                 _wait(connection, client.patch_scene(owner, revision, {
                     "materials": [{"material_index": 2, "rgba": [0.01, 0.01, 1.0, 1.0]}],
                     "lights": [{"name": "missing-light", "intensity": 100.0}],
@@ -265,7 +279,7 @@ def test_neutral_cartesian_rgb_capture_without_physics_model(
             }))
             next_revision = str(patched["scene_revision"])
             assert next_revision != revision
-            with pytest.raises(Exception):
+            with pytest.raises(URLabRPCError):
                 _wait(connection, client.patch_scene(owner, revision,
                     {"environment": {"ambient_intensity": 0.2}}))
             revision = next_revision

@@ -27,6 +27,7 @@ import sys
 from typing import List, Optional, Sequence
 
 from urlab_client.discovery import (
+    DEFAULT_GRPC_PORT,
     DEFAULT_PORT_BASE,
     DEFAULT_PORT_STRIDE,
     RegistryEntry,
@@ -51,6 +52,10 @@ def _build_parser() -> argparse.ArgumentParser:
     up.add_argument("--count", "-n", type=int, required=True, help="number of instances")
     up.add_argument("--port-base", type=int, default=DEFAULT_PORT_BASE)
     up.add_argument("--port-stride", type=int, default=DEFAULT_PORT_STRIDE)
+    up.add_argument("--grpc-base", type=int, default=DEFAULT_GRPC_PORT,
+                    help="gRPC port of instance 0; instance i binds grpc-base + i")
+    up.add_argument("--bind", default="127.0.0.1",
+                    help="interface to listen on (0.0.0.0 serves other hosts; no auth)")
     up.add_argument("--project", default=None, help="path to the .uproject")
     up.add_argument("--editor", default=None, help="path to UnrealEditor (or engine root)")
     up.add_argument(
@@ -77,18 +82,22 @@ def _cmd_up(args: argparse.Namespace) -> int:
             project=args.project,
             editor=args.editor,
             headless=args.headless,
+            grpc_base=args.grpc_base,
+            bind=args.bind,
         )
     except (FileNotFoundError, ValueError) as exc:
         print(f"urlab-farm up: {exc}", file=sys.stderr)
         return 2
     print(f"launched {len(launched)} instance(s):")
-    header = f"{'idx':>3}  {'pid':>7}  {'step':>6}  {'state':>6}  {'cam_base':>8}  log"
+    header = (f"{'idx':>3}  {'pid':>7}  {'step':>6}  {'state':>6}  {'cam_base':>8}  "
+              f"{'grpc':>6}  log")
     print(header)
     print("-" * len(header))
     for inst in launched:
         print(
             f"{inst.index:>3}  {inst.pid:>7}  {inst.step_port:>6}  "
-            f"{inst.state_port:>6}  {inst.cam_base_port:>8}  {inst.log_path}"
+            f"{inst.state_port:>6}  {inst.cam_base_port:>8}  {inst.grpc_port:>6}  "
+            f"{inst.log_path}"
         )
     return 0
 

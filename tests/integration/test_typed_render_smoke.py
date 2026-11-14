@@ -1,3 +1,17 @@
+# Copyright (c) 2026 Jonathan Embley-Riches. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 """Opt-in external smoke for the manager-free typed request render server.
 
 Run with ``URLAB_RENDER_SERVER=/path/to/URLabTest``.  Each parameter launches a
@@ -7,12 +21,12 @@ test never passes a directory or silently substitutes another transport.
 """
 from __future__ import annotations
 
-import os
-import time
 import io
-import zipfile
 import math
+import os
 import struct
+import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -21,7 +35,6 @@ from urlab_client import Connection, DataClient, RenderClient, RenderServer
 from urlab_client.camera_monitor_feed import publish_camera_preview
 from urlab_client.connection import PendingResult
 from urlab_client.errors import URLabRPCError
-
 
 _BINARY = os.environ.get("URLAB_RENDER_SERVER")
 _TARGET = os.environ.get("URLAB_RENDER_TARGET", "packaged")
@@ -127,8 +140,7 @@ def test_request_boot_xml_asset_qpos_rgb_capture(
     mesh = Path(__file__).parents[1] / "fixtures" / "architecture_reference_mesh.obj"
     xml = fixture.read_text(encoding="utf-8")
     assets = {mesh.name: mesh.read_bytes()}
-    mjb = (Path(__file__).parents[3] / "audit_docs" / "implementation_runs" /
-           "typed_read_fixture" / "architecture_reference.mjb").read_bytes()
+    mjb = (Path(__file__).parents[1] / "fixtures" / "architecture_reference.mjb").read_bytes()
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
         bundle.writestr("model.xml", xml)
@@ -192,7 +204,7 @@ def test_request_boot_xml_asset_qpos_rgb_capture(
             )
             background = sum(max(payload[index:index + 3]) < 8
                              for index in range(0, len(payload), 4))
-            distinct = len({payload[index:index + 3]
+            distinct = len({bytes(payload[index:index + 3])
                             for index in range(0, len(payload), 4)})
             assert background > 10 and distinct > 10, (
                 kind, background, distinct,

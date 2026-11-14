@@ -36,3 +36,21 @@ def test_parse_explicit_command_endpoints(uri, scheme, host, port, canonical, ta
 def test_rejects_ambiguous_or_undialable_endpoints(uri):
     with pytest.raises(ValueError):
         CommandEndpoint.parse(uri)
+
+
+@pytest.mark.parametrize(
+    "uri, target",
+    [
+        ("dns:///127.0.0.1:50051", "dns:///127.0.0.1:50051"),
+        ("ipv4:127.0.0.1:50051", "ipv4:127.0.0.1:50051"),
+        ("unix:/tmp/urlab.sock", "unix:/tmp/urlab.sock"),
+        ("grpc+dns:///render.example:50051", "dns:///render.example:50051"),
+        ("grpc+unix:/tmp/urlab.sock", "unix:/tmp/urlab.sock"),
+        ("xds:///render-service", "xds:///render-service"),
+    ],
+)
+def test_parse_opaque_grpc_resolver_targets(uri, target):
+    endpoint = CommandEndpoint.parse(uri)
+    assert endpoint.scheme == "grpc"
+    assert endpoint.adapter_target == target
+    assert endpoint.canonical_uri == target

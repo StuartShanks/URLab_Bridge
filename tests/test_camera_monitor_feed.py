@@ -25,3 +25,27 @@ def test_monitor_feed_rejects_mismatched_frame(tmp_path: Path, monkeypatch):
     with pytest.raises(ValueError, match="length"):
         publish_camera_preview(b"\0" * 3, 1, 1, source="s", camera="c",
             mode="real", transport="local", frame=1, mailbox=tmp_path)
+
+
+def test_monitor_feed_retains_recent_frames_and_orders_sequences(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("URLAB_CAMERA_MONITOR", "1")
+    mailbox = tmp_path / "mailbox"
+    sequences, images = [], []
+    for frame in range(5):
+        publish_camera_preview(bytes([frame] * 4), 1, 1, source="s", camera="c",
+            mode="real", transport="local", frame=frame, mailbox=mailbox)
+        metadata = json.loads((mailbox / "latest.json").read_text())
+        sequences.append(metadata["sequence"]); images.append(metadata["image"])
+    assert sequences == sorted(sequences) and len(set(sequences)) == 5
+    retained = sorted(path.name for path in mailbox.glob("frame-*.bin"))
+    assert retained == sorted(images[-3:])
+    assert (mailbox / images[-1]).read_bytes() == bytes([4] * 4)
+
+
+def test_monitor_feed_rejects_shared_mailbox(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("URLAB_CAMERA_MONITOR", "1")
+    mailbox = tmp_path / "shared"
+    mailbox.mkdir(); mailbox.chmod(0o777)
+    with pytest.raises(PermissionError, match="private"):
+        publish_camera_preview(b"\0" * 4, 1, 1, source="s", camera="c",
+            mode="real", transport="local", frame=1, mailbox=mailbox)

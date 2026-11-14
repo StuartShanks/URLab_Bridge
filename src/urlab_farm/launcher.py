@@ -15,11 +15,11 @@
 """Render-farm launcher: spawn / stop / list Unreal editor instances.
 
 Each instance is a standalone editor process launched with
-``-URLabNet=index=i,portbase=...,stride=...`` so the UE side derives distinct
-step / state / camera ports (``PortBase + i*PortStride + {0,1,2}``) and a
-per-PID SHM session, and writes its registry file for
-:class:`urlab_client.RenderPool` discovery. This module owns process spawning
-and cross-platform termination.
+``-URLabNet=index=i,portbase=...,stride=...,grpc=...,bind=...`` so the UE side
+derives distinct step / state / camera ports (``PortBase + i*PortStride +
+{0,1,2}``), a distinct gRPC port (``grpc_base + i``) and a per-PID SHM session,
+and writes its registry file for :class:`urlab_client.RenderPool` discovery.
+This module owns process spawning and cross-platform termination.
 
 Every instance shares one project directory: two editors can already do that
 for pure rendering, because the render-only path writes no assets. An
@@ -40,6 +40,7 @@ from typing import List, Mapping, Optional
 from urlab_client._wire import FLAG_URLABNET as FLAG_NET
 
 from urlab_client.discovery import (
+    DEFAULT_GRPC_PORT,
     DEFAULT_PORT_BASE,
     DEFAULT_PORT_STRIDE,
     RegistryEntry,
@@ -62,6 +63,7 @@ class LaunchedInstance:
     cam_base_port: int
     log_path: str
     project_path: str
+    grpc_port: int = 0
 
 
 def default_log_dir() -> str:
@@ -238,7 +240,8 @@ def spawn_detached(
     Shared by the farm (``up``) and by :class:`urlab_client.RenderServer` --
     one spawn implementation, so a detach/quoting fix lands for both.
     ``env`` (when given) *replaces* the child environment wholesale, matching
-    ``subprocess.Popen``.
+    ``subprocess.Popen``; both callers pass a merged environment built by
+    :func:`urlab_client.render_server.instance_env`.
     """
     os.makedirs(os.path.dirname(log_path) or ".", exist_ok=True)
     creationflags = 0
@@ -275,6 +278,8 @@ def build_launch_command(
     port_stride: int,
     headless: bool,
     log_path: str,
+    grpc_base: int = DEFAULT_GRPC_PORT,
+    bind: str = "127.0.0.1",
 ) -> List[str]:
     """Assemble the editor command line for one instance.
 
@@ -282,12 +287,16 @@ def build_launch_command(
     three separate flags, which the plugin has since deleted; nothing
     parsed them any more, so every instance booted at index -1 on the default
     port and the whole farm collided. The key names come from the generated wire
-    vocabulary so a rename in the schema lands here too.
+    vocabulary so a rename in the schema lands here too. The gRPC port is not
+    part of the strided block, so each instance gets ``grpc_base + index``
+    explicitly; without it every editor would bind the default port.
     """
     net = ",".join([
         f"index={index}",
         f"portbase={port_base}",
         f"stride={port_stride}",
+        f"grpc={grpc_base + index}",
+        f"bind={bind}",
     ])
     cmd: List[str] = [
         str(editor),
@@ -315,12 +324,19 @@ def up(
     editor: Optional[str] = None,
     headless: bool = False,
     log_dir: Optional[str] = None,
+    grpc_base: int = DEFAULT_GRPC_PORT,
+    bind: str = "127.0.0.1",
 ) -> List[LaunchedInstance]:
     """Spawn ``count`` editor instances and return their assigned ports.
+
+    The instances outlive this call by design (``down`` stops them). They bind
+    ``bind`` (loopback by default; pass ``0.0.0.0`` to serve other hosts).
 
     Raises :class:`FileNotFoundError` (before spawning anything) if the editor
     or project cannot be resolved.
     """
+    from urlab_client.render_server import instance_env
+
     if count < 1:
         raise ValueError(f"--count must be >= 1, got {count}")
     editor_path = find_editor(editor)
@@ -342,8 +358,10 @@ def up(
             port_stride=port_stride,
             headless=headless,
             log_path=log_path,
+            grpc_base=grpc_base,
+            bind=bind,
         )
-        proc = _spawn_process(cmd, log_path)
+        proc = _spawn_process(cmd, log_path, env=instance_env(None))
         launched.append(
             LaunchedInstance(
                 index=index,
@@ -353,11 +371,12 @@ def up(
                 cam_base_port=cam_base,
                 log_path=log_path,
                 project_path=str(project_path),
+                grpc_port=grpc_base + index,
             )
         )
         logger.info(
-            "launched instance %d pid=%d step=%d state=%d cam_base=%d log=%s",
-            index, proc.pid, step, state, cam_base, log_path,
+            "launched instance %d pid=%d step=%d state=%d cam_base=%d grpc=%d log=%s",
+            index, proc.pid, step, state, cam_base, grpc_base + index, log_path,
         )
     return launched
 

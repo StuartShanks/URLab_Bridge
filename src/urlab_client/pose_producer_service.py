@@ -1,16 +1,17 @@
 """Typed Cartesian pose producer command service and local publisher facade."""
 from __future__ import annotations
 
+import math
 import queue
 import secrets
-import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from ._exact_shm import ExactShmRegionOwner
+from ._exact_shm import ExactShmRegionOwner, default_shm_base
 from ._wire import generated
 from ._wire.operation_schema import validate_request_body
 from ._wire.request_envelope import (
@@ -19,7 +20,7 @@ from ._wire.request_envelope import (
     decode_connect_request, decode_disconnect_request, decode_request, decode_value,
     encode_connect_reply, encode_disconnect_reply, encode_reply,
 )
-from .locked_latest_frame import LockedLatestFrameWriter
+from .locked_latest_frame import LATEST_FRAME_LAYOUT_VERSION, LockedLatestFrameWriter
 from .pose_stream_codec import PAYLOAD_FORMAT, STREAM_KIND, encode_pose_frame, pack_dynamic_visualization
 from .interaction import (InteractionAppliedFrame, InteractionAuthority, InteractionGrant,
                           InteractionOwnerHandler, InteractionSourceIdentity, InteractionWrench)
@@ -45,19 +46,52 @@ class _Session:
     selected: str | None = None
 
 
+_MAX_SESSION_ENTRIES = 256
+_MAX_INTERACTION_QUEUE = 32
+_MAX_INTERACTION_HOLDS = 32
+_MAX_INTERACTION_GRANTS = 32
+_MAX_RETAINED_INTERACTIONS = 256
+_HOLD_TIME_TOLERANCE = 1e-9
+
+
 @dataclass
 class _LedgerEntry:
     digest: bytes
     encoded: bytes
     request: Any
+    pending: bool = False
+
+
+@dataclass
+class _SessionLedger:
+    """Per-session request ledger retired by watermark like the C++ request ledger."""
+    entries: "OrderedDict[int, _LedgerEntry]" = field(default_factory=OrderedDict)
+    retired: int = 0
+    high: int = 0
 
 
 @dataclass(frozen=True)
 class _QueuedInteraction:
-    key: tuple[str, int]
+    identity: str
     application_id: str
     grant_token: str
     wrench: InteractionWrench
+
+
+@dataclass(frozen=True)
+class _Hold:
+    grant_token: str
+    application_id: str
+    wrench: InteractionWrench
+    end_time: float
+
+
+@dataclass
+class _InteractionRecord:
+    grant_token: str
+    wrench: InteractionWrench
+    waiters: list[tuple[str, int]]
+    result: tuple[InteractionAppliedFrame | None, str | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +106,14 @@ class _InteractionReject(RuntimeError):
         super().__init__(message); self.code = code
 
 
+class _LedgerReject(RuntimeError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message); self.code = code
+
+
+_ZMQ_REPEAT_INTERVAL_S = 1.0
+
+
 class PoseProducerService:
     """ZMQ command/PUB server with independent protocol-v2 SHM proof."""
 
@@ -79,7 +121,8 @@ class PoseProducerService:
         self.publisher, self.bind = publisher, bind
         self._stop = threading.Event(); self._ready: queue.Queue[object] = queue.Queue(1)
         self._frames: queue.Queue[bytes] = queue.Queue(maxsize=1)
-        self._sessions: dict[str, _Session] = {}; self._ledger: dict[tuple[str, int], _LedgerEntry] = {}
+        self._frames_lock = threading.Lock(); self._latest_frame: bytes | None = None
+        self._sessions: dict[str, _Session] = {}; self._ledgers: dict[str, _SessionLedger] = {}
         self._completions: queue.Queue[tuple[tuple[str, int], InteractionAppliedFrame | None, str | None]] = queue.Queue()
         self._thread = threading.Thread(target=self._run, name="URLab.PoseProducer", daemon=True)
         self._thread.start(); ready = self._ready.get(timeout=5)
@@ -87,11 +130,18 @@ class PoseProducerService:
         self.command_uri, self.publisher_uri = ready
 
     def submit_frame(self, frame: bytes) -> None:
-        try: self._frames.put_nowait(frame)
-        except queue.Full:
+        with self._frames_lock:
+            try: self._frames.put_nowait(frame)
+            except queue.Full:
+                try: self._frames.get_nowait()
+                except queue.Empty: pass
+                self._frames.put_nowait(frame)
+
+    def clear_frames(self) -> None:
+        with self._frames_lock:
             try: self._frames.get_nowait()
             except queue.Empty: pass
-            self._frames.put_nowait(frame)
+            self._latest_frame = None
 
     def close(self) -> None:
         self._stop.set(); self._thread.join(5)
@@ -106,13 +156,18 @@ class PoseProducerService:
             publish_port = pub.bind_to_random_port(f"tcp://{self.bind}")
             self._ready.put((f"tcp://{self.bind}:{command_port}", f"tcp://{self.bind}:{publish_port}"))
             poller = zmq.Poller(); poller.register(rep, zmq.POLLIN)
+            next_repeat = 0.0
             while not self._stop.is_set():
                 self._drain_completions()
                 if dict(poller.poll(5)).get(rep, 0) & zmq.POLLIN:
                     rep.send(self._handle(bytes(rep.recv())))
-                try: frame = self._frames.get_nowait()
-                except queue.Empty: continue
-                pub.send_multipart([self.publisher.topic, frame])
+                with self._frames_lock:
+                    try: frame = self._frames.get_nowait()
+                    except queue.Empty:
+                        frame = self._latest_frame if time.monotonic() >= next_repeat else None
+                    if frame is None: continue
+                    pub.send_multipart([self.publisher.topic, frame])
+                    self._latest_frame = frame; next_repeat = time.monotonic() + _ZMQ_REPEAT_INTERVAL_S
         except BaseException as exc:
             if self._ready.empty(): self._ready.put(exc)
             elif not self._stop.is_set(): raise
@@ -136,29 +191,68 @@ class PoseProducerService:
         session.expires = time.monotonic() + generated.CONNECT_LIMITS["session_idle_timeout_s"]
         digest = canonical_request_digest(request.op, request.body)
         key = (request.session_id, request.request_id)
-        cached = self._ledger.get(key)
+        ledger = self._ledgers.setdefault(request.session_id, _SessionLedger())
+        cached = ledger.entries.get(request.request_id)
         if cached:
-            return cached.encoded if cached.digest == digest else self._error(request, "request_conflict", "request id was reused")
-        if len(self._ledger) >= generated.CONNECT_LIMITS["request_window"]:
-            return self._error(request, "capacity_exceeded", "producer request ledger is full")
+            return cached.encoded if cached.digest == digest else self._error(request, "request_id_conflict", "request id was reused")
         try:
             body = validate_request_body(request.op, request.body).to_builtin()
-            if request.op == "data_select": result = self._select(session, body)
-            elif request.op == "pose_stream_describe": result = self.publisher.describe()
+            if request.op == "pose_stream_describe":
+                return self._result(request, self.publisher.describe())
+            self._admit(ledger, request.request_id)
+            if request.op == "data_select": encoded = self._result(request, self._select(session, body))
             elif request.op == "interaction_submit":
-                self.publisher._queue_interaction(body, key)
-                encoded = encode_reply(ReplyEnvelope(2, request.boot_id, request.session_id,
-                    request.request_id, request.op, ReplyKind.PENDING))
-                self._ledger[key] = _LedgerEntry(digest, encoded, request); return encoded
+                replay = self.publisher._queue_interaction(body, key)
+                if replay is None:
+                    encoded = encode_reply(ReplyEnvelope(2, request.boot_id, request.session_id,
+                        request.request_id, request.op, ReplyKind.PENDING))
+                    ledger.entries[request.request_id] = _LedgerEntry(digest, encoded, request, True)
+                    return encoded
+                encoded = self._completion(request, *replay)
             else: return self._error(request, "unknown_op", "operation is not served by streams")
-            encoded = encode_reply(ReplyEnvelope(2, request.boot_id, request.session_id,
-                request.request_id, request.op, ReplyKind.RESULT,
-                result=WireMap(tuple(result.items()))))
-            self._ledger[key] = _LedgerEntry(digest, encoded, request); return encoded
+            ledger.entries[request.request_id] = _LedgerEntry(digest, encoded, request); return encoded
+        except _LedgerReject as exc:
+            return self._error(request, exc.code, str(exc))
         except _InteractionReject as exc:
             return self._error(request, exc.code, str(exc))
         except (TypeError, ValueError, RuntimeError) as exc:
-            return self._error(request, "invalid_request", str(exc))
+            code = "bad_request" if request.op == "interaction_submit" else "invalid_request"
+            return self._error(request, code, str(exc))
+
+    @staticmethod
+    def _admit(ledger: _SessionLedger, request_id: int) -> None:
+        """Reserve one ledger slot, retiring the oldest settled entries first."""
+        if request_id <= ledger.retired:
+            raise _LedgerReject("request_retired", "request id is below the retired watermark")
+        if sum(1 for entry in ledger.entries.values() if entry.pending) >= generated.CONNECT_LIMITS["max_session_pending"]:
+            raise _LedgerReject("request_capacity", "producer session has too many pending requests")
+        high = max(ledger.high, request_id)
+        retired = max(ledger.retired, high - generated.CONNECT_LIMITS["request_window"])
+        retire = [rid for rid in ledger.entries if rid <= retired]
+        ordered = sorted(rid for rid in ledger.entries if rid > retired)
+        while len(ordered) >= _MAX_SESSION_ENTRIES:
+            lowest = ordered.pop(0)
+            if lowest >= request_id:
+                raise _LedgerReject("request_capacity", "producer session ledger is full")
+            retire.append(lowest); retired = max(retired, lowest)
+        if any(ledger.entries[rid].pending for rid in retire):
+            raise _LedgerReject("request_capacity", "a pending request blocks ledger retirement")
+        for rid in retire: ledger.entries.pop(rid)
+        ledger.retired, ledger.high = retired, high
+
+    @staticmethod
+    def _result(request: Any, result: Mapping[str, object]) -> bytes:
+        return encode_reply(ReplyEnvelope(2, request.boot_id, request.session_id,
+            request.request_id, request.op, ReplyKind.RESULT, result=WireMap(tuple(result.items()))))
+
+    @staticmethod
+    def _completion(request: Any, applied: InteractionAppliedFrame | None, error: str | None) -> bytes:
+        if applied is None:
+            return encode_reply(ReplyEnvelope(2, request.boot_id, request.session_id,
+                request.request_id, request.op, ReplyKind.ERROR,
+                error=ReplyError(error or "apply_failed", "interaction was not applied", Execution.TERMINAL)))
+        return PoseProducerService._result(request, {"status":"applied", "frame_id":applied.frame_id,
+            "clock_epoch":applied.clock_epoch, "has_source_time":True, "source_time":applied.source_time})
 
     def _connect(self, policy: str) -> bytes:
         session_id = uuid.uuid4().hex; session = _Session(time.monotonic() + 300.0)
@@ -193,7 +287,7 @@ class PoseProducerService:
     def _retire(self, session_id: str) -> None:
         session = self._sessions.pop(session_id, None)
         if session and session.challenge_name: self.publisher.region.retire_object(session.challenge_name)
-        for key in [key for key in self._ledger if key[0] == session_id]: self._ledger.pop(key)
+        self._ledgers.pop(session_id, None)
         self.publisher._retire_interaction_session(session_id)
 
     def complete_interaction(self, key: tuple[str, int], applied: InteractionAppliedFrame | None,
@@ -204,21 +298,10 @@ class PoseProducerService:
         while True:
             try: key, applied, error = self._completions.get_nowait()
             except queue.Empty: return
-            entry = self._ledger.get(key)
+            ledger = self._ledgers.get(key[0])
+            entry = ledger.entries.get(key[1]) if ledger else None
             if entry is None: continue
-            request = entry.request
-            if applied is None:
-                encoded = encode_reply(ReplyEnvelope(2, request.boot_id, request.session_id,
-                    request.request_id, request.op, ReplyKind.ERROR,
-                    error=ReplyError(error or "service_unavailable", "interaction was not applied", Execution.TERMINAL)))
-            else:
-                result = {"status":"applied", "frame_id":applied.frame_id,
-                          "clock_epoch":applied.clock_epoch, "has_source_time":True,
-                          "source_time":applied.source_time}
-                encoded = encode_reply(ReplyEnvelope(2, request.boot_id, request.session_id,
-                    request.request_id, request.op, ReplyKind.RESULT,
-                    result=WireMap(tuple(result.items()))))
-            self._ledger[key] = _LedgerEntry(entry.digest, encoded, request)
+            ledger.entries[key[1]] = _LedgerEntry(entry.digest, self._completion(entry.request, applied, error), entry.request)
 
     @staticmethod
     def _error(request: Any, code: str, message: str) -> bytes:
@@ -234,7 +317,7 @@ class PoseStreamPublisher:
                  shm_base: str | None = None, bind: str = "127.0.0.1") -> None:
         self.boot_id, self.stream_id = uuid.uuid4().hex, uuid.uuid4().hex
         self.topic = secrets.token_bytes(16); self.max_payload_bytes = max_payload_bytes
-        self.region = ExactShmRegionOwner(shm_base or tempfile.gettempdir(), self.boot_id, max_payload_bytes)
+        self.region = ExactShmRegionOwner(shm_base or default_shm_base(), self.boot_id, max_payload_bytes)
         self.live_object = self.region.create_live_object(max_payload_bytes)
         self.shm_writer = LockedLatestFrameWriter(self.live_object, max_payload_bytes)
         self.generation = 0; self.source_revision: str | None = None; self.sequence = 0
@@ -244,7 +327,10 @@ class PoseStreamPublisher:
         self._interaction_source: InteractionSourceIdentity | None = None
         self._interaction_grants: dict[str, _GrantState] = {}
         self._interaction_queue: list[_QueuedInteraction] = []
+        self._interaction_holds: list[_Hold] = []
+        self._interaction_records: OrderedDict[str, _InteractionRecord] = OrderedDict()
         self._active_interactions: tuple[_QueuedInteraction, ...] = ()
+        self._interaction_step_active = False
         self._interaction_cleanup: object | None = None
         self._interaction_active_handler: InteractionOwnerHandler | None = None
         self._state_lock = threading.RLock()
@@ -254,9 +340,11 @@ class PoseStreamPublisher:
         if not isinstance(source_revision, str) or not source_revision: raise ValueError("source_revision must be non-empty")
         with self._state_lock:
             if source_revision != self.source_revision:
-                self._fail_queued("grant_invalid")
+                self._fail_queued("source_revision_conflict")
                 self.generation += 1; self.sequence = 0; self.source_revision = source_revision
-                self._interaction_source = None; self._interaction_grants.clear()
+                if hasattr(self.shm_writer, "clear"): self.shm_writer.clear()
+                self.service.clear_frames()
+                self._interaction_source = None; self._clear_grants()
             return self.identity()
 
     def identity(self) -> dict[str, object]:
@@ -271,7 +359,7 @@ class PoseStreamPublisher:
         shm.pop("byte_length")
         return {"stream":self.identity(), "deliveries":[
             {"kind":"zmq", "endpoint":self.service.publisher_uri, "topic":self.topic},
-            {"kind":"shm_latest", **shm, "layout_version":1,
+            {"kind":"shm_latest", **shm, "layout_version":LATEST_FRAME_LAYOUT_VERSION,
              "max_payload_bytes":self.max_payload_bytes}]}
 
     def publish(self, payload: bytes, *, frame_id: int, clock_epoch: int = 0,
@@ -296,7 +384,7 @@ class PoseStreamPublisher:
             if len(encoded) > self.max_payload_bytes:
                 raise ValueError("pose frame exceeds publisher payload capacity")
             self.sequence += 1; self._clock_epoch = clock_epoch
-        self.shm_writer.submit(encoded); self.service.submit_frame(encoded)
+            self.shm_writer.submit(encoded); self.service.submit_frame(encoded)
 
     def set_interaction_handler(self, handler: InteractionOwnerHandler | None,
                                 authority: InteractionAuthority | None) -> None:
@@ -304,7 +392,7 @@ class PoseStreamPublisher:
         with self._state_lock:
             self._interaction_handler, self._interaction_authority = handler, authority
             if handler is None:
-                self._interaction_grants.clear(); self._fail_queued("unsupported")
+                self._clear_grants(); self._fail_queued("unsupported")
 
     @property
     def interaction_enabled(self) -> bool:
@@ -318,92 +406,184 @@ class PoseStreamPublisher:
                 int(value["stream_generation"]), str(value["source_revision"]))
             expected = InteractionSourceIdentity(self.boot_id, self.stream_id, self.generation, self.source_revision or "")
             if source != expected: raise ValueError("interaction source does not match committed pose stream")
-            self._interaction_source = source; self._interaction_grants.clear(); return source
+            self._interaction_source = source; self._clear_grants(); return source
 
     def revoke_interaction_source(self) -> None:
         with self._state_lock:
-            self._interaction_source = None; self._interaction_grants.clear(); self._fail_queued("grant_invalid")
+            self._interaction_source = None; self._clear_grants(); self._fail_queued("grant_invalid")
 
     def issue_interaction_grant(self, viewer_boot_id: str, ttl_s: float = 30.0) -> InteractionGrant:
         with self._state_lock:
             if not isinstance(viewer_boot_id,str) or not viewer_boot_id: raise ValueError("viewer_boot_id must be non-empty")
             if (isinstance(ttl_s,bool) or not isinstance(ttl_s,(int,float)) or
-                    not __import__("math").isfinite(float(ttl_s)) or ttl_s <= 0 or ttl_s > 30):
+                    not math.isfinite(float(ttl_s)) or ttl_s <= 0 or ttl_s > 30):
                 raise ValueError("ttl_s must be finite and in (0, 30]")
             if self._interaction_handler is None or self._interaction_authority is None or self._interaction_source is None:
                 raise RuntimeError("interaction service is unsupported")
             control = self._interaction_authority.current_control_identity()
             if control is None: raise RuntimeError("control authority is unavailable")
             if self._clock_epoch is None: raise RuntimeError("pose clock epoch is unavailable")
-            if len(self._interaction_grants) >= 32: raise RuntimeError("interaction grant capacity exceeded")
+            self._prune_expired_grants()
+            if len(self._interaction_grants) >= _MAX_INTERACTION_GRANTS: raise RuntimeError("interaction grant capacity exceeded")
             token=secrets.token_hex(32); grant=InteractionGrant(token,self._interaction_source,viewer_boot_id,self._clock_epoch,float(ttl_s))
             self._interaction_grants[token]=_GrantState(grant,time.monotonic()+float(ttl_s),control); return grant
 
     def revoke_interaction_grant(self, grant_token: str) -> bool:
-        with self._state_lock: return self._interaction_grants.pop(grant_token,None) is not None
+        """Revoke one grant; its held wrenches stop before the next step."""
+        with self._state_lock:
+            if self._interaction_grants.pop(grant_token,None) is None: return False
+            self._interaction_holds=[hold for hold in self._interaction_holds if hold.grant_token != grant_token]
+            return True
 
-    def _queue_interaction(self, body: Mapping[str, Any], key: tuple[str,int]) -> None:
+    @property
+    def interaction_hold_count(self) -> int:
+        with self._state_lock: return len(self._interaction_holds)
+
+    @property
+    def interaction_grant_count(self) -> int:
+        with self._state_lock: return len(self._interaction_grants)
+
+    def _queue_interaction(self, body: Mapping[str, Any], key: tuple[str,int]
+                           ) -> tuple[InteractionAppliedFrame | None, str | None] | None:
+        """Admit one submission. Returns a settled replay, or None while it is pending."""
         with self._state_lock:
             if self._interaction_handler is None or self._interaction_authority is None or self._interaction_source is None:
                 raise _InteractionReject("unsupported", "interaction service is unsupported")
             raw=body["grant"]; src=raw["source"]
             grant=InteractionGrant(raw["grant_token"],InteractionSourceIdentity(src["producer_boot_id"],src["stream_id"],src["stream_generation"],src["source_revision"]),raw["viewer_boot_id"],raw["clock_epoch"],raw["expires_in_s"])
+            wrench=InteractionWrench.from_wire(body["wrench"])
+            identity=(f"i:{grant.grant_token}:{wrench.interaction_id}" if wrench.interaction_id
+                      else f"t:{key[0]}:{key[1]}")
+            record=self._interaction_records.get(identity)
+            if record is not None:
+                if record.grant_token != grant.grant_token or record.wrench != wrench:
+                    raise _InteractionReject("interaction_conflict", "interaction_id was reused with a different wrench")
+                if record.result is not None: return record.result
+                if key not in record.waiters: record.waiters.append(key)
+                return None
             state=self._interaction_grants.get(grant.grant_token)
-            if state is None or state.grant != grant: raise _InteractionReject("grant_invalid", "interaction grant is invalid")
-            if time.monotonic() >= state.deadline: self._interaction_grants.pop(grant.grant_token,None); raise _InteractionReject("grant_invalid", "interaction grant expired")
-            if grant.source != self._interaction_source or grant.clock_epoch != self._clock_epoch: raise _InteractionReject("grant_invalid", "interaction source or epoch is stale")
-            if self._interaction_authority.current_control_identity() != state.control_identity: raise _InteractionReject("grant_invalid", "interaction control is stale")
-            raw_w=body["wrench"]; wrench=InteractionWrench(raw_w["body_index"],tuple(raw_w["force_n"]),tuple(raw_w["torque_nm"]))
-            if not self._interaction_handler.validate_target(wrench.body_index): raise _InteractionReject("target_invalid", "interaction target is invalid")
-            if len(self._interaction_queue) >= 32: raise _InteractionReject("service_unavailable", "interaction queue capacity exceeded")
-            self._interaction_queue.append(_QueuedInteraction(key,secrets.token_hex(16),grant.grant_token,wrench))
+            if (state is None or state.grant.source != grant.source or
+                    state.grant.viewer_boot_id != grant.viewer_boot_id or state.grant.clock_epoch != grant.clock_epoch):
+                if state is not None and (grant.source != self._interaction_source or grant.clock_epoch != self._clock_epoch):
+                    raise _InteractionReject("source_revision_conflict", "interaction source or epoch is stale")
+                raise _InteractionReject("grant_invalid", "interaction grant is invalid or revoked")
+            code=self._grant_error(grant.grant_token, self._interaction_authority.current_control_identity())
+            if code == "grant_expired":
+                self._interaction_grants.pop(grant.grant_token,None); raise _InteractionReject(code, "interaction grant expired")
+            if code == "source_revision_conflict": raise _InteractionReject(code, "interaction source or epoch is stale")
+            if code is not None: raise _InteractionReject(code, "interaction control is stale")
+            if len(self._interaction_queue) >= _MAX_INTERACTION_QUEUE:
+                raise _InteractionReject("service_unavailable", "interaction queue capacity exceeded")
+            if wrench.duration_s > 0 and wrench.channel is None:
+                holding=len(self._interaction_holds)+sum(1 for item in self._interaction_queue if item.wrench.duration_s > 0)
+                if holding >= _MAX_INTERACTION_HOLDS:
+                    raise _InteractionReject("service_unavailable", "interaction hold capacity exceeded")
+            self._interaction_records[identity]=_InteractionRecord(grant.grant_token,wrench,[key])
+            self._interaction_queue.append(_QueuedInteraction(identity,secrets.token_hex(16),grant.grant_token,wrench))
+            return None
 
-    def before_authoritative_step(self) -> int:
+    def before_authoritative_step(self, source_time: float | None = None) -> int:
+        """Stage this step's contributions with the handler; returns how many were staged.
+
+        ``source_time`` is the simulation time at the start of the step (``data.time``)
+        and is what held wrenches measure ``duration_s`` against; without it a
+        monotonic wall clock is used. Follow with ``after_authoritative_step`` once
+        the step has run, or ``abort_authoritative_step`` if it did not.
+        """
+        now=time.monotonic() if source_time is None else float(source_time)
         with self._state_lock:
-            if self._active_interactions: raise RuntimeError("interaction step is already active")
+            if self._interaction_step_active: raise RuntimeError("interaction step is already active")
             queued=tuple(self._interaction_queue); self._interaction_queue.clear()
-            batch_values=[]
+            handler=self._interaction_handler
             control = self._interaction_authority.current_control_identity() if self._interaction_authority else None
+            batch_values=[]
             for item in queued:
-                state=self._interaction_grants.get(item.grant_token)
-                if (state is None or time.monotonic() >= state.deadline or
-                        state.grant.source != self._interaction_source or
-                        state.grant.clock_epoch != self._clock_epoch or
-                        state.control_identity != control):
-                    self.service.complete_interaction(item.key,None,"grant_invalid")
+                code=self._grant_error(item.grant_token, control)
+                if code is None and handler is None: code="unsupported"
+                if code is None and not handler.validate_target(item.wrench.body_index): code="target_invalid"
+                if code is not None: self._finish_interaction(item.identity,None,code)
                 else: batch_values.append(item)
             batch=tuple(batch_values)
-            if not batch: return 0
-            handler=self._interaction_handler
-            if handler is None:
-                for item in batch: self.service.complete_interaction(item.key,None,"unsupported")
-                return 0
-            try: cleanup=handler.begin_next_step(tuple((item.application_id,item.wrench) for item in batch))
+            replaced={(item.grant_token,item.wrench.channel) for item in batch if item.wrench.channel is not None}
+            self._interaction_holds=[hold for hold in self._interaction_holds
+                if now + _HOLD_TIME_TOLERANCE < hold.end_time
+                and self._grant_error(hold.grant_token, control) is None
+                and (hold.grant_token, hold.wrench.channel) not in replaced]
+            applications=tuple((hold.application_id,hold.wrench) for hold in self._interaction_holds)
+            applications+=tuple((item.application_id,item.wrench) for item in batch)
+            if not applications or handler is None: return 0
+            try: cleanup=handler.begin_next_step(applications)
             except Exception:
-                for item in batch: self.service.complete_interaction(item.key,None,"apply_failed")
+                for item in batch: self._finish_interaction(item.identity,None,"apply_failed")
                 return 0
+            for item in batch:
+                if item.wrench.duration_s > 0 and len(self._interaction_holds) < _MAX_INTERACTION_HOLDS:
+                    self._interaction_holds.append(_Hold(item.grant_token,item.application_id,item.wrench,now+item.wrench.duration_s))
             self._active_interactions=batch; self._interaction_cleanup=cleanup
-            self._interaction_active_handler=handler; return len(batch)
+            self._interaction_active_handler=handler; self._interaction_step_active=True
+            return len(applications)
 
     def after_authoritative_step(self, applied_frame: InteractionAppliedFrame | None) -> None:
         with self._state_lock:
             batch=self._active_interactions; cleanup=self._interaction_cleanup
-            active_handler=self._interaction_active_handler
+            active_handler=self._interaction_active_handler; active=self._interaction_step_active
             self._active_interactions=(); self._interaction_cleanup=None; self._interaction_active_handler=None
-            if not batch: return
+            self._interaction_step_active=False
+            if not active: return
             try:
                 if active_handler is not None: active_handler.finish_next_step(cleanup)
             finally:
-                for item in batch: self.service.complete_interaction(item.key,applied_frame,
+                for item in batch: self._finish_interaction(item.identity,applied_frame,
                     None if applied_frame is not None else "apply_failed")
+
+    def abort_authoritative_step(self) -> None:
+        """Undo a staged step that did not run; its new submissions fail with apply_failed."""
+        self.after_authoritative_step(None)
+
+    def _grant_error(self, grant_token: str, control: object) -> str | None:
+        state=self._interaction_grants.get(grant_token)
+        if state is None: return "grant_invalid"
+        if time.monotonic() >= state.deadline: return "grant_expired"
+        if state.grant.source != self._interaction_source or state.grant.clock_epoch != self._clock_epoch:
+            return "source_revision_conflict"
+        if control is None or state.control_identity != control: return "grant_invalid"
+        return None
+
+    def _prune_expired_grants(self) -> None:
+        now=time.monotonic()
+        expired=[token for token,state in self._interaction_grants.items() if now >= state.deadline]
+        for token in expired: self._interaction_grants.pop(token)
+        if expired:
+            self._interaction_holds=[hold for hold in self._interaction_holds if hold.grant_token not in expired]
+
+    def _clear_grants(self) -> None:
+        self._interaction_grants.clear(); self._interaction_holds.clear()
+        for identity in [identity for identity,record in self._interaction_records.items() if record.result is not None]:
+            self._interaction_records.pop(identity)
+
+    def _finish_interaction(self, identity: str, applied: InteractionAppliedFrame | None, code: str | None) -> None:
+        record=self._interaction_records.get(identity)
+        if record is None or record.result is not None: return
+        record.result=(applied,code); waiters=record.waiters; record.waiters=[]
+        self._interaction_records.move_to_end(identity)
+        for key in waiters: self.service.complete_interaction(key,applied,code)
+        settled=[identity for identity,record in self._interaction_records.items() if record.result is not None]
+        for stale in settled[:max(0,len(settled)-_MAX_RETAINED_INTERACTIONS)]: self._interaction_records.pop(stale)
 
     def _retire_interaction_session(self, session_id: str) -> None:
         with self._state_lock:
-            self._interaction_queue=[item for item in self._interaction_queue if item.key[0] != session_id]
+            for record in self._interaction_records.values():
+                record.waiters=[key for key in record.waiters if key[0] != session_id]
+            orphaned={identity for identity,record in self._interaction_records.items()
+                      if record.result is None and not record.waiters}
+            self._interaction_queue=[item for item in self._interaction_queue if item.identity not in orphaned]
+            for identity in orphaned:
+                if not any(item.identity == identity for item in self._active_interactions):
+                    self._interaction_records.pop(identity)
 
     def _fail_queued(self, code: str) -> None:
-        for item in self._interaction_queue: self.service.complete_interaction(item.key,None,code)
-        self._interaction_queue.clear()
+        queued=self._interaction_queue; self._interaction_queue=[]
+        for item in queued: self._finish_interaction(item.identity,None,code)
 
     def close(self) -> None:
         self.service.close(); self.shm_writer.close(); self.live_object.close(); self.region.close()

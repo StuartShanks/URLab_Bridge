@@ -22,6 +22,7 @@ import signal
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -153,3 +154,31 @@ def test_owned_process_group_cleanup_terminates_launcher_and_child(tmp_path):
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
         process.wait(timeout=5.0)
+
+
+def test_build_launch_command_gives_each_instance_its_grpc_port_and_bind(tmp_path):
+    nets = []
+    for index in range(3):
+        cmd = launcher.build_launch_command(
+            Path("ed"), Path("p.uproject"), index,
+            port_base=5559, port_stride=10, headless=True, log_path="x.log",
+            grpc_base=50100, bind="10.0.0.2",
+        )
+        net = next(a for a in cmd if a.startswith("-URLabNet="))
+        nets.append(dict(kv.split("=", 1) for kv in net[len("-URLabNet="):].split(",")))
+    assert [n["grpc"] for n in nets] == ["50100", "50101", "50102"]
+    assert {n["bind"] for n in nets} == {"10.0.0.2"}
+
+
+def test_up_strips_inherited_instance_overrides(tmp_path, monkeypatch):
+    spawned = []
+    monkeypatch.setattr(launcher, "find_editor", lambda explicit=None: Path("ed"))
+    monkeypatch.setattr(launcher, "find_project", lambda explicit=None: Path("p.uproject"))
+    monkeypatch.setattr(
+        launcher, "_spawn_process",
+        lambda cmd, log_path, env=None: spawned.append((cmd, env)) or SimpleNamespace(pid=7),
+    )
+    monkeypatch.setenv("URLAB_STATE_PORT", "7000")
+    launched = launcher.up(2, log_dir=str(tmp_path), grpc_base=50200)
+    assert [inst.grpc_port for inst in launched] == [50200, 50201]
+    assert all("URLAB_STATE_PORT" not in env and "PATH" in env for _cmd, env in spawned)

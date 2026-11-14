@@ -43,8 +43,10 @@ from ._wire.request_envelope import (
     encode_request,
 )
 from .errors import (
+    SESSION_LOST_CODES,
     URLabOutcomeUnknownError,
     URLabRPCError,
+    URLabSessionLostError,
     URLabTimeoutError,
 )
 
@@ -411,8 +413,9 @@ class Connection:
 
     def __init__(
         self,
-        endpoint: str | CommandEndpoint,
+        endpoint: str | CommandEndpoint | None = None,
         *,
+        grpc_target: str | None = None,
         data: str = "network",
         timeout_ms: int = 5000,
         queue_size: int = 64,
@@ -423,11 +426,16 @@ class Connection:
         if isinstance(queue_size, bool) or not isinstance(queue_size, int) or queue_size <= 0:
             raise ValueError("queue_size must be a positive integer")
 
-        self.endpoint = (
-            endpoint
-            if isinstance(endpoint, CommandEndpoint)
-            else CommandEndpoint.parse(endpoint)
-        )
+        if grpc_target is not None:
+            if endpoint is not None:
+                raise ValueError("pass either endpoint or grpc_target, not both")
+            self.endpoint = CommandEndpoint.from_grpc_target(grpc_target)
+        elif isinstance(endpoint, CommandEndpoint):
+            self.endpoint = endpoint
+        elif endpoint is not None:
+            self.endpoint = CommandEndpoint.parse(endpoint)
+        else:
+            raise ValueError("command endpoint must be a non-empty tcp:// or grpc:// URI")
         if self.endpoint.scheme == "grpc" and data == "shm":
             raise ConnectionError(
                 "grpc:// command connections do not support the required shm data path"
@@ -444,11 +452,9 @@ class Connection:
             try:
                 import grpc
 
-                from .transports._dmenv import (
-                    dm_env_rpc_pb2,
-                    dm_env_rpc_pb2_grpc,
-                    urlab_dm_env_rpc_pb2,
-                )
+                from .transports._dmenv import load_stubs
+
+                dm_env_rpc_pb2, dm_env_rpc_pb2_grpc, urlab_dm_env_rpc_pb2 = load_stubs()
             except Exception as exc:  # pragma: no cover - optional extra
                 raise RuntimeError(
                     "grpc:// Connection requires the compatible 'grpc' dependencies"
@@ -473,6 +479,7 @@ class Connection:
         self._disconnect_boot_id: str | None = None
         self._disconnect_session_id: str | None = None
         self._worker_error: BaseException | None = None
+        self._session_lost: URLabSessionLostError | None = None
         self._grpc_backend: _GrpcCommandBackend | None = None
 
         self._connect_lock = threading.Lock()
@@ -521,6 +528,24 @@ class Connection:
         """Whether this connection has permanently closed."""
 
         return self._is_closed()
+
+    @property
+    def session_lost(self) -> bool:
+        """Whether the server reported this session as expired or restarted."""
+
+        return self._session_lost is not None
+
+    def _raise_if_session_lost(self) -> None:
+        lost = self._session_lost
+        if lost is None:
+            return
+        error = URLabSessionLostError(
+            lost.code,
+            f"{lost.message}; open a new Connection and connect again",
+            op=lost.op,
+        )
+        error.execution = Execution.UNKNOWN.value  # type: ignore[attr-defined]
+        raise error
 
     @property
     def selected_data(self) -> str:
@@ -624,6 +649,7 @@ class Connection:
 
         if self._is_closed():
             raise RuntimeError("connection is closed")
+        self._raise_if_session_lost()
         published = self._published
         if published is None:
             raise RuntimeError("connection is not established; call connect() first")
@@ -716,6 +742,7 @@ class Connection:
             raise ValueError("request ticket belongs to a different Connection")
         if self._is_closed():
             raise RuntimeError("connection is closed")
+        self._raise_if_session_lost()
         published = self._published
         if published is None:
             raise RuntimeError("connection is not established; call connect() first")
@@ -1576,10 +1603,17 @@ class Connection:
             return PendingResult(ticket)
         if reply.kind is ReplyKind.ERROR:
             assert reply.error is not None
-            error = URLabRPCError(reply.error.code, reply.error.message, op=ticket.op)
+            error_type = (
+                URLabSessionLostError
+                if reply.error.code in SESSION_LOST_CODES
+                else URLabRPCError
+            )
+            error = error_type(reply.error.code, reply.error.message, op=ticket.op)
             error.execution = reply.error.execution.value
             error.ticket = ticket
             error.outcome_unknown = reply.error.execution is Execution.UNKNOWN
+            if isinstance(error, URLabSessionLostError):
+                self._session_lost = error
             raise error
         assert reply.result is not None
         try:

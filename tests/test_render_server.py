@@ -139,11 +139,14 @@ class _FakeClient:
         self.released = []
         type(self).made.append(self)
 
-    def attach_owner(self, ttl_s=30.0):
-        owner = types.SimpleNamespace(generation=1)
-        return types.SimpleNamespace(owner=owner)
+    def claim_owner(self, ttl_s=30.0, *, wait_timeout_s=30.0):
+        return types.SimpleNamespace(generation=1)
 
-    def release_owner(self, owner): self.released.append(owner)
+    def renew_owner(self, owner, ttl_s=30.0): return {"changed": True}
+
+    def release_owner(self, owner): self.released.append(owner); return {"changed": True}
+
+    def wait(self, value, *, wait_timeout_s=30.0): return value
 
     def install_xml(self, owner, revision, xml, **kw):
         self.loaded.append(("xml", xml)); return {"scene_revision": "r1"}
@@ -157,16 +160,19 @@ class _FakeClient:
 
 class _FakeConnection:
     made = []
+    ids_by_port = {}
     def __init__(self, endpoint, **kwargs):
         self.endpoint, self.kwargs, self.closed = endpoint, kwargs, False
-        self.metadata = types.SimpleNamespace(services=("data", "render"))
+        port = int(endpoint.rsplit(":", 1)[1])
+        self.metadata = types.SimpleNamespace(
+            services=("data", "render"), instance_id=self.ids_by_port.get(port, "live"))
         self.made.append(self)
     def connect(self): return self
     def close(self): self.closed = True
 
 
 class _FakeDataClient:
-    def __init__(self, connection): self.connection = connection
+    def __init__(self, connection, **_options): self.connection = connection
 
 
 @pytest.fixture
@@ -183,10 +189,12 @@ def fake_env(monkeypatch, tmp_path):
         state.spawned.append((list(cmd), log_path, env))
         with open(log_path, "w", encoding="utf-8") as handle:
             handle.write("LogURLab: booting\nLogURLab: bind failed\n")
+        net = _flag(cmd, "URLabNet")
+        values = dict(item.split("=", 1) for item in net.split(","))
         if state.listen_on_spawn:
-            net = _flag(cmd, "URLabNet")
-            values = dict(item.split("=", 1) for item in net.split(","))
             state.listening.update({int(values["step"]), int(values["grpc"])})
+            for key in ("step", "grpc"):
+                _FakeConnection.ids_by_port[int(values[key])] = values.get("id", "")
         state.next_pid += 1
         return _FakeProc(state.next_pid)
 
@@ -217,6 +225,7 @@ def fake_env(monkeypatch, tmp_path):
     monkeypatch.setattr("urlab_client.discovery.pid_alive", lambda pid: state.alive)
     _FakeClient.made = []
     _FakeConnection.made = []
+    _FakeConnection.ids_by_port = {}
     render_server._LIVE.clear()
     return state
 
@@ -328,12 +337,15 @@ def test_launch_pool_assigns_distinct_ports_and_indices(fake_env, tmp_path):
         assert farm.endpoints == [
             "grpc://127.0.0.1:50051", "grpc://127.0.0.1:50052",
             "grpc://127.0.0.1:50053"]
-        indices = [_flag(cmd, "URLabNet") for cmd, _l, _e in fake_env.spawned]
-        assert indices == [
-            "index=0,step=5559,grpc=50051,bind=127.0.0.1",
-            "index=1,step=5569,grpc=50052,bind=127.0.0.1",
-            "index=2,step=5579,grpc=50053,bind=127.0.0.1",
+        nets = [dict(kv.split("=", 1) for kv in _flag(cmd, "URLabNet").split(","))
+                for cmd, _l, _e in fake_env.spawned]
+        assert [(n["index"], n["step"], n["grpc"], n["bind"]) for n in nets] == [
+            ("0", "5559", "50051", "127.0.0.1"),
+            ("1", "5569", "50052", "127.0.0.1"),
+            ("2", "5579", "50053", "127.0.0.1"),
         ]
+        assert len({n["id"] for n in nets}) == 3
+        assert {n["parent"] for n in nets} == {str(os.getpid())}
         # what RenderPool consumes
         specs = parse_endpoints(farm.endpoints)
         assert [s.port for s in specs] == [50051, 50052, 50053]
@@ -344,17 +356,148 @@ def test_launch_pool_assigns_distinct_ports_and_indices(fake_env, tmp_path):
 
 def test_launch_pool_cleans_up_when_one_fails(fake_env, tmp_path, monkeypatch):
     calls = {"n": 0}
-    real_launch = RenderServer.launch.__func__
+    real_spawn = RenderServer._spawn.__func__
 
-    def flaky(cls, **kw):
+    def flaky(cls, launcher_module, **kw):
         calls["n"] += 1
         if calls["n"] == 3:
             raise RenderServerError("boom")
-        return real_launch(cls, **kw)
+        return real_spawn(cls, launcher_module, **kw)
 
-    monkeypatch.setattr(RenderServer, "launch", classmethod(flaky))
+    monkeypatch.setattr(RenderServer, "_spawn", classmethod(flaky))
     with pytest.raises(RenderServerError, match="boom"):
         RenderServer.launch_pool(3, auto_port=False, log_dir=str(tmp_path))
     # the two that did start were torn down
     assert sorted(fake_env.killed) == [4243, 4244]
     assert not render_server._LIVE
+
+
+# -- identity, environment, exposure ----------------------------------------
+def test_readiness_refuses_a_port_answered_by_another_instance(fake_env, tmp_path):
+    fake_env.listen_on_spawn = False
+    fake_env.listening.add(50051)
+    _FakeConnection.ids_by_port[50051] = "someone-else"
+    server = RenderServer(grpc_port=50051, instance_id="urlab-render-mine", pid=0)
+    with pytest.raises(RenderServerError, match="someone-else"):
+        server.wait_ready(timeout_s=5.0)
+
+
+def test_launch_passes_and_verifies_its_instance_id(fake_env, tmp_path):
+    with RenderServer.launch(auto_port=False, log_dir=str(tmp_path)) as srv:
+        cmd, _log, _env = fake_env.spawned[0]
+        net = dict(kv.split("=", 1) for kv in _flag(cmd, "URLabNet").split(","))
+        assert net["id"] == srv.instance_id
+        assert srv.instance_id.startswith("urlab-render-")
+        assert net["parent"] == str(os.getpid())
+
+
+def test_exit_with_parent_can_be_disabled(fake_env, tmp_path):
+    with RenderServer.launch(auto_port=False, log_dir=str(tmp_path),
+                             exit_with_parent=False):
+        cmd, _log, _env = fake_env.spawned[0]
+        assert "parent=" not in _flag(cmd, "URLabNet")
+
+
+def test_env_is_merged_and_instance_overrides_are_stripped(fake_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("URLAB_STATE_PORT", "7000")
+    monkeypatch.setenv("URLAB_BROADCAST_ON_RENDER_BUS", "1")
+    monkeypatch.setenv("URLAB_LIGHT_SCALE", "2")
+    with RenderServer.launch(auto_port=False, log_dir=str(tmp_path),
+                             env={"URLAB_CAM_BASE_PORT": "7100", "EXTRA": "x"}):
+        _cmd, _log, env = fake_env.spawned[0]
+    assert env["PATH"] == os.environ["PATH"]
+    assert env["URLAB_LIGHT_SCALE"] == "2" and env["EXTRA"] == "x"
+    assert "URLAB_STATE_PORT" not in env
+    assert "URLAB_BROADCAST_ON_RENDER_BUS" not in env
+    assert env["URLAB_CAM_BASE_PORT"] == "7100"
+
+
+@pytest.mark.parametrize("host, bind, expected", [
+    ("127.0.0.1", None, "127.0.0.1"),
+    ("localhost", None, "127.0.0.1"),
+    ("10.1.2.3", None, "10.1.2.3"),
+    ("127.0.0.1", "0.0.0.0", "0.0.0.0"),
+])
+def test_bind_follows_host_unless_given(fake_env, tmp_path, host, bind, expected):
+    with RenderServer.launch(auto_port=False, log_dir=str(tmp_path), host=host, bind=bind):
+        cmd, _log, _env = fake_env.spawned[0]
+        assert f"bind={expected}" in _flag(cmd, "URLabNet")
+
+
+def test_bind_needs_an_address_for_a_hostname(fake_env, tmp_path):
+    with pytest.raises(ValueError, match="pass bind="):
+        RenderServer.launch(auto_port=False, log_dir=str(tmp_path), host="render-box")
+    with pytest.raises(ValueError, match="address literal"):
+        RenderServer.launch(auto_port=False, log_dir=str(tmp_path), bind="any")
+    assert not fake_env.spawned
+
+
+@pytest.mark.parametrize("arg", [
+    "-URLabDrive=request", "-urlabdrive=request", "-URLabSourceFind=browse",
+    "-urlabfastserve", "-URLabNet=grpc=1",
+])
+def test_refused_and_launcher_owned_flags_are_rejected(arg):
+    with pytest.raises(ValueError):
+        build_server_command("/opt/URLabTest.sh", extra_args=[arg])
+
+
+def test_negated_capability_tokens_are_accepted():
+    cmd = build_server_command("/opt/URLabTest.sh",
+                               caps=("rpc", "camera_rpc", "-accept_model_load"))
+    assert _flag(cmd, "URLabCaps") == "rpc,camera_rpc,-accept_model_load"
+
+
+def test_ipv6_endpoint_is_bracketed():
+    server = RenderServer(host="::1", grpc_port=50051)
+    assert server.endpoint == "grpc://[::1]:50051"
+
+
+def test_close_still_kills_when_disconnect_raises(fake_env, tmp_path):
+    server = RenderServer.launch(auto_port=False, log_dir=str(tmp_path))
+    server._connection.close = lambda: (_ for _ in ()).throw(ValueError("bad ticket"))
+    with pytest.raises(ValueError):
+        server.close()
+    assert fake_env.killed == [4243]
+
+
+def test_launch_pool_spawns_all_before_waiting(fake_env, tmp_path, monkeypatch):
+    order = []
+    real_spawn = RenderServer._spawn.__func__
+    real_wait = RenderServer.wait_ready
+
+    def spawn(cls, launcher_module, **kw):
+        order.append("spawn")
+        return real_spawn(cls, launcher_module, **kw)
+
+    def wait(self, **kw):
+        order.append("wait")
+        return real_wait(self, **kw)
+
+    monkeypatch.setattr(RenderServer, "_spawn", classmethod(spawn))
+    monkeypatch.setattr(RenderServer, "wait_ready", wait)
+    with RenderServer.launch_pool(3, auto_port=False, log_dir=str(tmp_path)):
+        pass
+    assert order == ["spawn"] * 3 + ["wait"] * 3
+
+
+def test_launch_pool_model_failure_terminates_every_server(fake_env, tmp_path):
+    with pytest.raises(OSError):
+        RenderServer.launch_pool(2, auto_port=False, log_dir=str(tmp_path),
+                                 model=str(tmp_path / "missing.mjb"))
+    assert sorted(fake_env.killed) == [4243, 4244]
+    assert not render_server._LIVE
+
+
+def test_launch_pool_auto_ports_never_collide_between_members(fake_env, tmp_path):
+    fake_env.listen_on_spawn = True
+    fake_env.listening.update({50051, 5559})
+    with RenderServer.launch_pool(2, log_dir=str(tmp_path)) as farm:
+        ports = [p for s in farm for p in (s.step_port, s.grpc_port)]
+    assert len(ports) == len(set(ports))
+    assert 50051 not in ports and 5559 not in ports
+
+
+def test_launch_pool_rejects_unknown_keywords(fake_env, tmp_path):
+    with pytest.raises(TypeError, match="unexpected"):
+        RenderServer.launch_pool(2, log_dir=str(tmp_path), bogus=1)
+    assert not fake_env.spawned

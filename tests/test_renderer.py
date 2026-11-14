@@ -17,6 +17,7 @@ import pytest
 mujoco = pytest.importorskip("mujoco")
 
 from urlab_client import renderer as renderer_mod  # noqa: E402
+from urlab_client.connection import Connection  # noqa: E402
 from urlab_client.render_client import USER_CAMERA, CameraFrame  # noqa: E402
 from urlab_client.renderer import Renderer, patch_mujoco, unpatch_mujoco  # noqa: E402
 
@@ -69,13 +70,26 @@ class _FakeClient:
         self.closed = False
         self.connection = type("Connection", (), {"execute": lambda self, ticket: None})()
         self._capture = None
+        self.owner_claims = 0
+        self.install_kwargs = []
+        self.cancelled = []
+        self.released = []
+        self.describe_calls = 0
+        self.wait_capture_error = None
 
-    def attach_owner(self):
-        return type("Claim", (), {"owner": object()})()
+    def claim_owner(self, ttl_s=30.0, *, wait_timeout_s=30.0):
+        self.owner_claims += 1
+        return object()
+
+    def renew_owner(self, owner, ttl_s=30.0):
+        return {"changed": True}
 
     def release_owner(self, owner):
         self.owner_releases += 1
         return {"changed": True}
+
+    def wait(self, value, *, wait_timeout_s=30.0):
+        return value
 
     def submit_qpos(self, owner, revision, qpos, *, cameras, frame_id, **kwargs):
         self.calls.append({"cameras": [item["name"] for item in cameras],
@@ -92,6 +106,8 @@ class _FakeClient:
         return self._capture
 
     def wait_capture(self, handle, wait_timeout_s=30.0):
+        if self.wait_capture_error is not None:
+            raise self.wait_capture_error
         mode = self.calls[-1]["camera_specs"][0]["override"]["mode"]
         if mode == "depth":
             pixels = np.full((self.height, self.width), DEPTH_M, dtype="<f4")
@@ -103,24 +119,30 @@ class _FakeClient:
             pixels = np.zeros((self.height, self.width, 4), np.uint8)
             pixels[..., 0], pixels[..., 1], pixels[..., 2], pixels[..., 3] = RED, GREEN, BLUE, 255
         self._bytes = pixels.tobytes()
-        return {"state": "succeeded", "materialization": {"state": "succeeded",
+        return Connection._freeze({"state": "succeeded", "materialization": {"state": "succeeded",
             "cameras": [{"name": self.calls[-1]["cameras"][0], "mode": mode,
                 "optics": {"resolution": {"width": self.width, "height": self.height}},
-                "byte_offset": 0, "byte_length": len(self._bytes)}]}}
+                "byte_offset": 0, "byte_length": len(self._bytes)}]}})
 
     def describe_scene(self, owner, expected_revision):
+        self.describe_calls += 1
         camera = {"name": "cam0", "optics": {
             "resolution": {"width": self.width, "height": self.height},
             "clip_near_m": 0.02, "clip_far_m": 100.0}}
         user = {"name": USER_CAMERA, "optics": dict(camera["optics"])}
-        return {"model_cameras": [camera], "user_camera": user}
+        return Connection._freeze({"model_cameras": [camera], "user_camera": user})
 
     def read_capture_payload(self, result, wait_timeout_s=30.0): return self._bytes
     def release_capture_payload(self, result, wait_timeout_s=30.0): return {"released": True}
-    def release_capture(self, handle): return {"released": True}
+    def cancel_capture(self, handle):
+        self.cancelled.append(handle); return {"cancelled": True}
+    def release_capture(self, handle):
+        self.released.append(handle); return {"released": True}
     def install_xml(self, owner, expected_revision, xml, **kwargs):
+        self.install_kwargs.append(kwargs)
         self.loaded.append(("xml", xml)); return {"scene_revision": "installed-revision"}
     def install_mjb(self, owner, expected_revision, data, **kwargs):
+        self.install_kwargs.append(kwargs)
         self.loaded.append(("mjb", data)); return {"scene_revision": "installed-revision"}
 
     def server_capture_modes(self, **kwargs):
@@ -375,6 +397,9 @@ def test_depth_uses_typed_metres_and_described_clip_range(model, data):
             "depth_near_m": 0.02,
             "depth_far_m": 100.0,
         }
+        renderer.update_scene(data, camera="cam0")
+        renderer.render()
+        assert client.describe_calls == 1
         renderer.disable_depth_rendering()
 
 
@@ -420,9 +445,20 @@ def test_no_endpoint_spawns_a_managed_server(model, monkeypatch):
     launched = {}
 
     class _FakeServer:
+        """Attaches its owner at launch, like RenderServer.launch does."""
+
         def __init__(self):
             self.closed = False
             self.client = client
+            self.owner = client.claim_owner()
+            self.installs = []
+
+        def attach_owner(self):
+            return self.owner
+
+        def _install(self, method, value, **kwargs):
+            self.installs.append((method, kwargs))
+            return getattr(client, method)(self.owner, "", value, **kwargs)
 
         def close(self):
             self.closed = True
@@ -433,12 +469,40 @@ def test_no_endpoint_spawns_a_managed_server(model, monkeypatch):
 
     monkeypatch.setattr(renderer_mod.RenderServer, "launch",
                         staticmethod(fake_launch))
-    r = Renderer(model, load_model=False, launch={"port": 50077})
-    assert launched == {"port": 50077}
+    r = Renderer(model, model_xml=MODEL_XML, launch={"grpc_port": 50077})
+    assert launched == {"grpc_port": 50077}
     assert r.client is client
+    assert client.owner_claims == 1          # reuses the server's owner
     server = r.server
+    assert server.installs and server.installs[0][1]["include_user_camera"] is True
     r.close()
     assert server.closed            # a server we spawned is a server we kill
+    assert client.owner_releases == 0        # the server releases its own owner
+
+
+def test_install_requests_the_user_camera(model):
+    client = _FakeClient()
+    r = Renderer(model, client=client, model_xml=MODEL_XML)
+    try:
+        assert client.install_kwargs[0]["include_user_camera"] is True
+    finally:
+        r.close()
+    assert client.owner_releases == 1
+
+
+def test_capture_timeout_cancels_and_releases_the_job(model, data):
+    from urlab_client.errors import URLabTimeoutError
+    client = _FakeClient()
+    r = Renderer(model, client=client, model_xml=MODEL_XML)
+    try:
+        r.update_scene(data, camera="cam0")
+        client.wait_capture_error = URLabTimeoutError("render capture remained pending", waited_s=1.0)
+        with pytest.raises(URLabTimeoutError):
+            r.render()
+        assert client.cancelled == [client._capture]
+        assert client.released == [client._capture]
+    finally:
+        r.close()
 
 
 # -- monkey patch ----------------------------------------------------------
@@ -457,3 +521,43 @@ def test_patch_mujoco_swaps_and_restores(model):
     assert mujoco.Renderer is original
     unpatch_mujoco()                # idempotent
     assert mujoco.Renderer is original
+
+
+def test_qpos_path_forwards_mocap_poses():
+    mocap_model = mujoco.MjModel.from_xml_string("""
+        <mujoco><worldbody>
+          <camera name="cam0" pos="0 -2 1"/>
+          <body name="target" mocap="true" pos="0 0 1">
+            <geom size="0.05"/>
+          </body>
+          <body name="arm"><joint type="hinge"/><geom size="0.05"/></body>
+        </worldbody></mujoco>""")
+    # A joint gives the model qpos; joint-free models route through Cartesian
+    # body poses, which already carry the mocap bodies' world poses.
+    mocap_data = mujoco.MjData(mocap_model)
+    mocap_data.mocap_pos[0] = [1.5, -0.5, 2.0]
+    mujoco.mj_forward(mocap_model, mocap_data)
+    client = _FakeClient()
+    with _renderer(mocap_model, client) as r:
+        r.update_scene(mocap_data, camera="cam0")
+        r.render()
+    call = client.calls[-1]
+    assert call["mocap"] == pytest.approx([1.5, -0.5, 2.0, 1.0, 0.0, 0.0, 0.0])
+
+
+def test_deformable_free_camera_routes_through_qpos_with_user_camera():
+    flex_model = mujoco.MjModel.from_xml_string("""
+        <mujoco><worldbody>
+          <flexcomp name="cloth" type="grid" count="2 2 1" spacing="0.1 0.1 0.1" pos="0 0 1" radius="0.01"/>
+        </worldbody></mujoco>""")
+    flex_data = mujoco.MjData(flex_model)
+    mujoco.mj_forward(flex_model, flex_data)
+    client = _FakeClient()
+    with _renderer(flex_model, client) as r:
+        r.update_scene(flex_data, camera=-1)
+        expected_eye = np.array(r._user_pose[0], copy=True)
+        r.render()
+    call = client.calls[-1]
+    assert call["cameras"] == [USER_CAMERA]
+    assert "qpos" in call
+    assert np.allclose(call["user_camera"][:3], expected_eye)

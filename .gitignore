@@ -7,7 +7,6 @@ dist/
 build/
 *.log
 *.csv
-uv.lock
 assets/models/**/*.jit
 assets/models/**/*.pt
 assets/models/**/*.onnx
@@ -17,3 +16,4 @@ assets/models/**/*.onnx
 # every test run.
 tests/fixtures/*_ue.xml
 MUJOCO_LOG.TXT
+quickstart_out/

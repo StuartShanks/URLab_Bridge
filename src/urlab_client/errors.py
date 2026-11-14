@@ -15,6 +15,7 @@
 """Exception types raised by URLab clients.
 
 `URLabRPCError`        -- generic RPC failure carrying a stable error code.
+`URLabSessionLostError` -- the server no longer holds this session; reconnect.
 `RenderError`          -- the render server/owner refused a render op.
 
 Protocol-2 ``Connection`` failures come from strict correlated reply envelopes;
@@ -46,6 +47,20 @@ class URLabOutcomeUnknownError(URLabRPCError):
         self.request_sent = True
         self.outcome_unknown = True
 
+
+SESSION_LOST_CODES = frozenset({"session_expired", "boot_mismatch"})
+
+
+class URLabSessionLostError(URLabRPCError):
+    """The server no longer holds this Connection's session.
+
+    ``session_expired`` means the session idled past ``session_idle_timeout_s``
+    or is unknown to the server; ``boot_mismatch`` means the server process
+    restarted. The Connection cannot recover: close it, open a new
+    ``Connection``, ``connect()`` and attach owners again. When
+    ``outcome_unknown`` is true the failed request may already have run, so
+    re-send it only if it is safe to repeat.
+    """
 
 
 class URLabTimeoutError(URLabRPCError, TimeoutError):

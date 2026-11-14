@@ -38,7 +38,12 @@ from urlab_client._wire.request_envelope import (
     normalize_value,
 )
 from urlab_client.connection import Connection, PendingResult, RequestTicket
-from urlab_client.errors import URLabOutcomeUnknownError, URLabRPCError, URLabTimeoutError
+from urlab_client.errors import (
+    URLabOutcomeUnknownError,
+    URLabRPCError,
+    URLabSessionLostError,
+    URLabTimeoutError,
+)
 
 
 _DROP_REPLY = object()
@@ -338,9 +343,8 @@ class _GrpcServer:
     def __init__(self, handler: Handler) -> None:
         grpc = pytest.importorskip("grpc")
         from google.rpc import status_pb2
-        from urlab_client.transports._dmenv import (
-            dm_env_rpc_pb2, dm_env_rpc_pb2_grpc, urlab_dm_env_rpc_pb2,
-        )
+        from urlab_client.transports._dmenv import load_stubs
+        dm_env_rpc_pb2, dm_env_rpc_pb2_grpc, urlab_dm_env_rpc_pb2 = load_stubs()
         owner = self
 
         class Servicer(dm_env_rpc_pb2_grpc.EnvironmentServicer):
@@ -1281,9 +1285,9 @@ def test_grpc_oversized_terminal_reply_is_bounded_and_recoverable() -> None:
         assert isinstance(received.message, RequestEnvelope)
         attempts += 1
         if attempts == 1:
-            # Larger than the 256 KiB inline reply plus the fixed protobuf
+            # Larger than the inline reply limit plus the fixed protobuf
             # allowance configured by Connection.
-            return b"x" * (300 * 1024)
+            return b"x" * (int(generated.CONNECT_LIMITS["max_inline_reply_bytes"]) + 512 * 1024)
         return _reply(received.message, error=ReplyError(
             "unsupported_adapter", "not on grpc", Execution.REJECTED,
         ))
@@ -1344,3 +1348,30 @@ def test_grpc_close_cancels_and_joins_response_reader() -> None:
             thread.name == "URLabGrpcResponse" and thread.is_alive()
             for thread in threading.enumerate()
         )
+
+
+@pytest.mark.parametrize("code", ["session_expired", "boot_mismatch"])
+def test_session_loss_is_typed_and_poisons_the_connection(code: str) -> None:
+    def handler(received: _Received) -> bytes:
+        if received.op in {"connect", "disconnect"}:
+            return _default_handler(received)
+        assert isinstance(received.message, RequestEnvelope)
+        return _reply(received.message, error=ReplyError(
+            code, "session gone", Execution.UNKNOWN,
+        ))
+
+    with _server(handler) as server, Connection(server.uri) as connection:
+        connection.connect()
+        assert connection.session_lost is False
+        ticket = connection.prepare("simulation_describe", {})
+        with pytest.raises(URLabSessionLostError) as caught:
+            connection.execute(ticket)
+        assert caught.value.code == code
+        assert caught.value.outcome_unknown is True
+        assert connection.session_lost is True
+        sent = server.count("simulation_describe")
+        with pytest.raises(URLabSessionLostError):
+            connection.prepare("simulation_describe", {})
+        with pytest.raises(URLabSessionLostError):
+            connection.execute(ticket)
+        assert server.count("simulation_describe") == sent

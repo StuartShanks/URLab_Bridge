@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Client-side helpers for the network model upload (``URLabClient.upload_model``).
+"""Client-side helpers for uploading MJCF models (``RenderServer.load_xml`` and pools).
 
 The upload contract is content-addressed: the client flattens the model into a
 single self-contained MJCF with bare-filename asset references, hashes every
@@ -24,8 +24,17 @@ can be unit-tested without a live server:
                              bare filenames, producing one portable XML.
 - :func:`sha256_hex`      -- content hash used as the cache key.
 - :func:`iter_chunks`     -- the offset / slice math for chunked blob upload.
-- :func:`is_bare_filename`/:func:`require_bare_filename` -- the traversal guard
-                             the server also enforces.
+- :func:`is_bare_filename`/:func:`require_bare_filename` -- the client's asset
+                             key rule, a strict subset of the names the server
+                             accepts.
+
+The server never reads its own filesystem for an uploaded model: every asset
+name and every ``file=`` / ``<include>`` / meshdir / texturedir / assetdir
+reference must be a relative path without ``..``, a root, a drive or a scheme,
+and each file reference must name an uploaded asset, or the install fails with
+``source_invalid`` (``MjModelSource.cpp``). Byte budgets are deployment values
+reported in the connect reply's ``limits`` (``payload_max_blob_bytes``,
+``payload_max_session_bytes``); only the asset count is a protocol constant.
 """
 
 from __future__ import annotations
@@ -35,10 +44,11 @@ import os
 import xml.etree.ElementTree as ET
 from typing import Dict, Iterator, List, Optional, Tuple, Union
 
-# Server-enforced ceiling on the number of assets in one upload; mirrored here
-# so an over-large model fails fast client-side with a clear message instead of
-# after a round-trip.
-MAX_ASSETS = 4096
+# Server-enforced ceiling on the number of assets in one XML source
+# (``FURLabRenderSourceIngress::MaxAssets``); mirrored here so an over-large
+# model fails fast client-side with a clear message instead of after a
+# round-trip.
+MAX_ASSETS = 62
 
 # Element tags whose ``file=`` reference is resolved against ``texturedir``;
 # everything else with a ``file=`` (mesh / hfield / skin) uses ``meshdir``.
@@ -53,13 +63,13 @@ def sha256_hex(data: bytes) -> str:
 
 
 def is_bare_filename(name: str) -> bool:
-    """True if ``name`` is a plain filename safe to materialise next to the XML.
+    """True if ``name`` is a plain filename safe to use as a flattened asset key.
 
-    One rule, matched exactly by the server's ``IsBareFilename``
-    (``RpcHandlers_ModelUpload.cpp``): reject empty, ``.``, ``..``, and any name
-    containing a path separator, a colon or a NUL. Nothing else -- a name with
-    no separator in it cannot escape a directory, so ``base..lod.obj`` and
-    ``..hidden.png`` are legal filenames and both sides accept them.
+    Reject empty, ``.``, ``..``, and any name containing a path separator, a
+    colon or a NUL. Nothing else -- a name with no separator in it cannot
+    escape a directory, so ``base..lod.obj`` and ``..hidden.png`` are legal
+    filenames. Every name accepted here is also accepted by the server, which
+    additionally allows contained relative paths such as ``meshes/a.obj``.
 
     The colon stays: on Windows ``name:stream`` names an alternate data stream.
     """
@@ -82,6 +92,16 @@ def require_bare_filename(name: str) -> str:
             f"directory components, '..', leading separator or drive letter"
         )
     return name
+
+
+def require_asset_count(count: int) -> int:
+    """Return ``count`` unchanged, or raise ``ValueError`` above :data:`MAX_ASSETS`."""
+    if count > MAX_ASSETS:
+        raise ValueError(
+            f"model references {count} assets; the server accepts at most "
+            f"{MAX_ASSETS} per XML source"
+        )
+    return count
 
 
 def iter_chunks(data: bytes, chunk_bytes: int) -> Iterator[Tuple[int, bytes]]:
@@ -186,8 +206,9 @@ def flatten_model(
     each referenced bare filename to its resolved absolute source path on disk
     (used to read bytes when the caller does not supply them explicitly).
 
-    Raises ``ValueError`` on a bad include, an unresolvable asset reference, or
-    a bare-name collision between two distinct source files.
+    Raises ``ValueError`` on a bad include, an unresolvable asset reference, a
+    bare-name collision between two distinct source files, or more than
+    :data:`MAX_ASSETS` assets.
     """
     text, base_dir = _load_xml_text(xml, asset_root)
     try:
@@ -227,6 +248,7 @@ def flatten_model(
         for attr in ("meshdir", "texturedir", "assetdir"):
             compiler.attrib.pop(attr, None)
 
+    require_asset_count(len(asset_paths))
     return ET.tostring(root, encoding="unicode"), asset_paths
 
 

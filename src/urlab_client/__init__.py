@@ -37,12 +37,18 @@ from .errors import (
     RenderError,
     URLabOutcomeUnknownError,
     URLabRPCError,
+    URLabSessionLostError,
     URLabTimeoutError,
 )
-from .model_transfer import ModelTransferError, ModelVersionMismatch
+from .model_transfer import (
+    ModelTransferError,
+    ModelVersionMismatch,
+    export_compiled_model_bundle,
+)
 from .pool import RenderPool, RenderPoolError
 from .render_client import (
     USER_CAMERA,
+    OwnerLease,
     CameraFrame,
     RenderCaptureHandle,
     RenderClient,
@@ -54,9 +60,10 @@ from .render_server import RenderServer, RenderServerError, RenderServerPool
 from .viewer_client import ViewerClient
 from .editor_client import EditorClient, EditorReply
 from .pose_producer_service import PoseStreamPublisher
-from .interaction import InteractionAppliedFrame, InteractionGrant, InteractionSourceIdentity, InteractionWrench
+from .interaction import (InteractionAppliedFrame, InteractionDrag, InteractionGrant, InteractionSourceIdentity,
+                          InteractionWrench, MujocoInteractionHandler)
 from .output_reader import CameraStreamFrame, OutputReader, OutputReaderError, PoseStreamFrame, StreamReopenRequired
-from .renderer import Renderer, patch_mujoco, unpatch_mujoco
+from .renderer import Renderer, patch_mujoco, unpatch_mujoco, use_urlab_renderer
 from .simulation_client import (
     ControlClaimResult,
     SimulationClient,
@@ -85,6 +92,7 @@ __all__ = [
     "SimulationReply",
     # the push-regime render client
     "RenderClient",
+    "OwnerLease",
     "CameraFrame",
     "UserPose",
     "USER_CAMERA",
@@ -93,6 +101,7 @@ __all__ = [
     # serving a simulation you own
     "PoseStreamPublisher",
     "InteractionSourceIdentity", "InteractionGrant", "InteractionWrench", "InteractionAppliedFrame",
+    "InteractionDrag", "MujocoInteractionHandler",
     "OutputReader",
     "OutputReaderError",
     "CameraStreamFrame",
@@ -116,6 +125,7 @@ __all__ = [
     # errors
     "URLabRPCError",
     "URLabOutcomeUnknownError",
+    "URLabSessionLostError",
     "URLabTimeoutError",
     "RenderError",
     "RenderPoolError",

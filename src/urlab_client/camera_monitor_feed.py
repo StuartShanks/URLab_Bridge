@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Mapping
+
+_RETAINED_FRAMES = 3
 
 
 def default_mailbox() -> Path:
@@ -42,8 +45,9 @@ def publish_camera_preview(
         raise ValueError("camera monitor pixel length does not match dimensions/format")
     root = mailbox or default_mailbox()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    sequence = time.time_ns()
-    image_name = f"frame-{sequence}.bin"
+    _check_private_directory(root)
+    sequence = time.monotonic_ns()
+    image_name = f"frame-{sequence:020d}-{os.getpid()}.bin"
     _replace_bytes(root, image_name, raw)
     metadata: Mapping[str, Any] = {
         "sequence": sequence,
@@ -59,11 +63,17 @@ def publish_camera_preview(
         "frame": str(frame),
     }
     _replace_bytes(root, "latest.json", json.dumps(metadata, separators=(",", ":")).encode())
-    for old in root.glob("frame-*.bin"):
-        if old.name != image_name:
-            try: old.unlink()
-            except FileNotFoundError: pass
+    for old in sorted(root.glob("frame-*.bin"), reverse=True)[_RETAINED_FRAMES:]:
+        try: old.unlink()
+        except FileNotFoundError: pass
     return True
+
+
+def _check_private_directory(root: Path) -> None:
+    info = os.lstat(root)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) & 0o077):
+        raise PermissionError(f"camera monitor mailbox {root} must be a private directory owned by this user")
 
 
 def _replace_bytes(root: Path, name: str, value: bytes) -> None:
@@ -71,8 +81,6 @@ def _replace_bytes(root: Path, name: str, value: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(value)
-            stream.flush()
-            os.fsync(stream.fileno())
         os.replace(temporary, root / name)
     finally:
         try: os.unlink(temporary)

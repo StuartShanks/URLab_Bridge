@@ -152,15 +152,15 @@ def test_close_during_accepted_read_keeps_borrowed_fd_alive(
     digest = hashlib.sha256(SEALED_BYTES).hexdigest()
     entered = threading.Event()
     release = threading.Event()
-    original = _exact_shm._read_exact_at
+    original = _exact_shm._validate_open_and_path
 
-    def blocked(fd: int, offset: int, byte_length: int) -> bytes:
-        if byte_length == len(SEALED_BYTES):
+    def blocked(directory_fd: int, name: str, *args: object, **kwargs: object) -> None:
+        if name == SEALED and not entered.is_set():
             entered.set()
             assert release.wait(2)
-        return original(fd, offset, byte_length)
+        return original(directory_fd, name, *args, **kwargs)
 
-    monkeypatch.setattr(_exact_shm, "_read_exact_at", blocked)
+    monkeypatch.setattr(_exact_shm, "_validate_open_and_path", blocked)
     results: list[bytes] = []
     errors: list[BaseException] = []
 
@@ -186,3 +186,79 @@ def test_close_during_accepted_read_keeps_borrowed_fd_alive(
     assert not errors
     assert results == [SEALED_BYTES]
     assert (path / SEALED).exists()
+
+
+
+def test_mapped_sealed_view_verifies_once_and_outlives_unlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _region(tmp_path)
+    access = _open(path)
+    digest = hashlib.sha256(SEALED_BYTES).hexdigest()
+    hashed: list[int] = []
+    original = _exact_shm._digest
+    monkeypatch.setattr(_exact_shm, "_digest", lambda view: hashed.append(len(view)) or original(view))
+
+    sealed = access.map_sealed(SEALED, len(SEALED_BYTES), digest, _future())
+    assert bytes(sealed.view) == SEALED_BYTES and sealed.view.readonly
+    assert sealed.read(2, 7) == b"mutable"
+    assert hashed == [len(SEALED_BYTES)]
+    os.chmod(path, 0o700)
+    os.unlink(path / SEALED)
+    assert sealed.read(0, 9) == b"immutable"
+    with pytest.raises(ValueError, match="bounds"):
+        sealed.read(len(SEALED_BYTES), 1)
+    access.close()
+
+
+def test_mapped_sealed_view_rejects_digest_unless_verification_is_skipped(tmp_path: Path) -> None:
+    path = _region(tmp_path)
+    access = _open(path)
+    with pytest.raises(ExactShmAccessError, match="SHA-256"):
+        access.map_sealed(SEALED, len(SEALED_BYTES), "0" * 64, _future())
+    trusted = access.map_sealed(SEALED, len(SEALED_BYTES), "0" * 64, _future(), verify=False)
+    assert bytes(trusted.view) == SEALED_BYTES
+    with pytest.raises(ExactShmAccessError, match="expired"):
+        access.map_sealed(SEALED, len(SEALED_BYTES), "0" * 64, time.monotonic() - 1.0)
+    access.close()
+
+
+def _orphan_region(base: str, ready: "multiprocessing.synchronize.Event") -> None:
+    owner = _exact_shm.ExactShmRegionOwner(base, BOOT, 1024)
+    live = owner.create_live_object(16)
+    owner.create_challenge()
+    ready.set()
+    os._exit(0 if live else 1)
+
+
+def test_new_owner_sweeps_regions_of_dead_creators_only(tmp_path: Path) -> None:
+    base = str(tmp_path)
+    context = multiprocessing.get_context("fork")
+    ready = context.Event()
+    process = context.Process(target=_orphan_region, args=(base, ready))
+    process.start()
+    assert ready.wait(5)
+    process.join(5)
+    private = tmp_path / f"urlab-{os.geteuid()}"
+    orphaned = [entry for entry in private.iterdir()]
+    assert len(orphaned) == 1 and len(list(orphaned[0].iterdir())) == 4
+
+    legacy = private / ("urlab-" + "5" * 32)
+    legacy.mkdir(mode=0o700)
+    (legacy / ".urlab-owner").write_bytes(b"legacy\n")
+    foreign = private / ("urlab-" + "6" * 32)
+    foreign.mkdir(mode=0o700)
+    (foreign / ".urlab-lock").write_bytes(b"")
+    (foreign / ".urlab-owner").write_bytes(b"other\n")
+    (foreign / "notes.txt").write_bytes(b"keep")
+
+    alive = _exact_shm.ExactShmRegionOwner(base, BOOT, 1024)
+    assert not orphaned[0].exists()
+    assert legacy.exists() and foreign.exists()
+    assert _exact_shm.sweep_orphaned_regions(str(private)) == 0
+    assert Path(alive.directory_path).exists()
+    second = _exact_shm.ExactShmRegionOwner(base, BOOT, 1024)
+    assert Path(alive.directory_path).exists()
+    second.close()
+    alive.close()
+    assert not Path(alive.directory_path).exists()

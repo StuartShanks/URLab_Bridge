@@ -20,9 +20,6 @@ Run `scripts/preview_robot_workbench.py` with the usual `URLAB_RENDER_SERVER`,
 `URLAB_CAMERA_MONITOR=1` to publish the exact RGBA capture to the persistent
 OpenCV monitor.
 
-The `hero` view was visually accepted by the user on 2026-09-21 using the live
-typed gRPC/network qpos path. The exact accepted frame is retained at
-`audit_docs/implementation_runs/robot_workbench_hero_accepted_20260921.png`;
-the final run reported 35,987 chromatic pixels, 239,216 dark/background pixels,
-and 18,495 distinct RGB values. This acceptance covers that concrete lit hero
-path and does not imply coverage of every camera mode or transport.
+Light intensities are physical (lux for the directional key, candela for the
+spot and point lights), so the scene renders at the same brightness in URLab
+and in MuJoCo's Filament renderer.

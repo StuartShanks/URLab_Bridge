@@ -10,12 +10,11 @@ urls = {Homepage = "https://github.com/URLab-Sim/urlab_bridge", Documentation = 
 dependencies = [
     "pyzmq>=25.0.0",
     "numpy>=1.26.0",
-    # URLab remote-stepping client (section 6 of plan_remote_stepping.md):
-    # MuJoCo version pinned to URLab's submodule build (third_party/MuJoCo
-    # currently at 3.11.1). 3.11.0 is the newest PyPI release, so the pin is
-    # one patch behind the plugin on purpose: the handshake compares
-    # major.minor, and a patch-level skew falls back to the compiled-XML
-    # model rather than the version-locked MJB.
+    # The plugin bundles a MuJoCo 3.11.1 development build (third_party/MuJoCo);
+    # 3.11.0 is the newest PyPI release, so the pin is one patch behind on
+    # purpose. Models travel as MJCF and the server compiles them, so the skew
+    # is harmless there. The version-locked MJB route compares full version
+    # strings and refuses this skew unless allow_version_skew=True.
     "mujoco==3.11.0",
     "msgpack>=1.0.0",
 ]
@@ -34,6 +33,11 @@ grpc = [
     "grpcio>=1.83.0",
     "protobuf>=7.35.1",
     "googleapis-common-protos>=1.60.0",
+]
+# Compressed network payload_read replies (zstd_delta32); without it the
+# client simply reads raw bytes.
+zstd = [
+    "zstandard>=0.22",
 ]
 dev = [
     "pytest>=9.0.3",
