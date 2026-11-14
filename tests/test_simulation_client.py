@@ -13,8 +13,8 @@ from urlab_client._wire.request_envelope import (
     normalize_value,
 )
 from urlab_client.connection import Connection, PendingResult, RequestTicket
-from urlab_client.simulation_client import ControlClaimResult, SimulationControlHandle
 from urlab_client.interaction import InteractionGrant, InteractionSourceIdentity
+from urlab_client.simulation_client import ControlClaimResult, SimulationControlHandle
 
 
 class FakeConnection:

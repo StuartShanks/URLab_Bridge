@@ -33,8 +33,9 @@ from __future__ import annotations
 
 import math
 import uuid
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Protocol
 
 MAX_DURATION_S = 30.0
 
@@ -80,7 +81,7 @@ class InteractionSourceIdentity:
                 "stream_generation":self.stream_generation,"source_revision":self.source_revision}
 
     @classmethod
-    def from_wire(cls, value: Mapping[str, Any]) -> "InteractionSourceIdentity":
+    def from_wire(cls, value: Mapping[str, Any]) -> InteractionSourceIdentity:
         return cls(value.get("producer_boot_id"), value.get("stream_id"),
                    value.get("stream_generation"), value.get("source_revision"))
 
@@ -100,7 +101,7 @@ class InteractionGrant:
                 "expires_in_s":self.expires_in_s}
 
     @classmethod
-    def from_wire(cls, value: Mapping[str, Any]) -> "InteractionGrant":
+    def from_wire(cls, value: Mapping[str, Any]) -> InteractionGrant:
         source=value.get("source")
         if not isinstance(source,Mapping): raise ValueError("grant.source must be a mapping")
         return cls(value.get("grant_token"),InteractionSourceIdentity.from_wire(source),
@@ -130,7 +131,7 @@ class InteractionWrench:
         if self.channel is not None: _text(self.channel,"channel")
         if self.interaction_id is not None: _text(self.interaction_id,"interaction_id")
 
-    def renewed(self, **changes: Any) -> "InteractionWrench":
+    def renewed(self, **changes: Any) -> InteractionWrench:
         """Copy with a fresh interaction_id (and any field changes) for a new submission."""
         changes.setdefault("interaction_id", _new_interaction_id())
         return replace(self, **changes)
@@ -138,13 +139,13 @@ class InteractionWrench:
     @classmethod
     def hold(cls, body_index: int, force_n: Any, torque_nm: Any = (0.0, 0.0, 0.0), *,
              duration_s: float, channel: str | None = None, body_frame: bool = False,
-             point_m: Any = None) -> "InteractionWrench":
+             point_m: Any = None) -> InteractionWrench:
         """A wrench held for ``duration_s`` of simulation time."""
         return cls(body_index, force_n, torque_nm, body_frame=body_frame, point_m=point_m,
                    duration_s=duration_s, channel=channel)
 
     @classmethod
-    def release(cls, body_index: int, channel: str) -> "InteractionWrench":
+    def release(cls, body_index: int, channel: str) -> InteractionWrench:
         """Ends the hold on ``channel`` with a zero, one-step contribution."""
         return cls(body_index, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), channel=_text(channel, "channel"))
 
@@ -159,7 +160,7 @@ class InteractionWrench:
         return value
 
     @classmethod
-    def from_wire(cls, value: Mapping[str, Any]) -> "InteractionWrench":
+    def from_wire(cls, value: Mapping[str, Any]) -> InteractionWrench:
         point=value.get("point_m")
         return cls(value.get("body_index"),tuple(value.get("force_n") or ()),tuple(value.get("torque_nm") or ()),
                    body_frame=bool(value.get("body_frame",False)),
@@ -177,7 +178,7 @@ class InteractionAppliedFrame:
         _finite(self.source_time,"source_time")
 
     @classmethod
-    def from_wire(cls, value: Mapping[str, Any]) -> "InteractionAppliedFrame":
+    def from_wire(cls, value: Mapping[str, Any]) -> InteractionAppliedFrame:
         if value.get("status") != "applied" or value.get("has_source_time") is not True:
             raise ValueError("interaction result is not an applied source frame")
         return cls(value.get("frame_id"), value.get("clock_epoch"), value.get("source_time"))
@@ -272,7 +273,9 @@ class MujocoInteractionHandler:
         return force, torque
 
     def _refresh_kinematics(self) -> None:
-        try: import mujoco
-        except ImportError: return
+        try:
+            import mujoco
+        except ImportError:
+            return
         if isinstance(self._model, mujoco.MjModel) and isinstance(self._data, mujoco.MjData):
             mujoco.mj_kinematics(self._model, self._data); mujoco.mj_comPos(self._model, self._data)

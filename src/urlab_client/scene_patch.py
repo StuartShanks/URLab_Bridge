@@ -5,7 +5,6 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-
 _PATCH_KEYS = {
     "materials", "geom_surfaces", "lights", "cameras", "geom_poses",
     "environment", "visualization_features",

@@ -2,8 +2,8 @@
 
 Regenerate from the plugin repo with `wire/gen_wire.py`.
 """
-from .generated import *  # noqa: F401,F403
 from . import generated  # noqa: F401
+from .generated import *
 from .request_envelope import (
     DEFAULT_LIMITS,
     ConnectReply,

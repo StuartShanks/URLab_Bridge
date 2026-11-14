@@ -15,8 +15,8 @@ import pytest
 
 mujoco = pytest.importorskip("mujoco")
 
-from urlab_client import model_transfer  # noqa: E402
-from urlab_client.model_transfer import (  # noqa: E402
+from urlab_client import model_transfer
+from urlab_client.model_transfer import (
     ModelVersionMismatch,
     compiled_model_bytes,
     model_fingerprint,
@@ -24,7 +24,7 @@ from urlab_client.model_transfer import (  # noqa: E402
     send_model,
     server_mujoco_version,
 )
-from urlab_client.renderer import Renderer  # noqa: E402
+from urlab_client.renderer import Renderer
 
 XML_A = """
 <mujoco>
@@ -269,6 +269,6 @@ def test_by_reference_texture_extraction_via_mj_loadTexture(tmp_path):
 """
     model = mujoco.MjModel.from_xml_string(xml)
     assert int(model.tex_adr[0]) < 0
-    png_bytes, type_str, gridsize, gridlayout = model_transfer._encode_texture_png(model, 0)
+    png_bytes, type_str, _gridsize, _gridlayout = model_transfer._encode_texture_png(model, 0)
     assert type_str == "2d"
     assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")

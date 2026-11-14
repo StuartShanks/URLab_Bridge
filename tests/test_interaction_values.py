@@ -6,8 +6,13 @@ import numpy as np
 import pytest
 
 from urlab_client._wire.operation_schema import validate_request_body
-from urlab_client.interaction import (InteractionDrag, InteractionGrant, InteractionSourceIdentity,
-                                      InteractionWrench, MujocoInteractionHandler)
+from urlab_client.interaction import (
+    InteractionDrag,
+    InteractionGrant,
+    InteractionSourceIdentity,
+    InteractionWrench,
+    MujocoInteractionHandler,
+)
 
 _GRANT = InteractionGrant("token", InteractionSourceIdentity("boot", "stream", 1, "rev"), "viewer", 0, 5.0)
 

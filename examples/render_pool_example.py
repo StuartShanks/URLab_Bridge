@@ -1,7 +1,11 @@
 """Fan typed qpos captures across already-running render workers."""
 from __future__ import annotations
+
 import argparse
+from pathlib import Path
+
 import mujoco
+
 from urlab_client import RenderPool
 
 
@@ -14,7 +18,7 @@ def main() -> None:
     model = mujoco.MjModel.from_xml_path(args.xml); data = mujoco.MjData(model)
     pool = RenderPool.from_endpoints(args.endpoints, data=args.data, recv_timeout_ms=30_000)
     try:
-        pool.connect(); pool.attach_owners(); pool.install_xml(open(args.xml, "rb").read())
+        pool.connect(); pool.attach_owners(); pool.install_xml(Path(args.xml).read_bytes())
         print(pool.describe_scenes())
         selections = [{"name": name} for name in args.cameras]
         for frame_id in range(1, args.frames + 1):

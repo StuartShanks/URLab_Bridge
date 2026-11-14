@@ -92,7 +92,7 @@ def test_python_descriptors_match_the_locked_digests():
     lock = _lock(lock_path)
     pytest.importorskip("google.protobuf", reason="protobuf runtime not installed")
 
-    from urlab_client.transports._dmenv import load_stubs  # noqa: PLC0415 - optional dep
+    from urlab_client.transports._dmenv import load_stubs
 
     dm_env_rpc_pb2, _, urlab_dm_env_rpc_pb2 = load_stubs()
 

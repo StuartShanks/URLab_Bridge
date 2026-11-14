@@ -9,7 +9,7 @@ import pytest
 from urlab_client import render_client as render_client_module
 from urlab_client.connection import PendingResult
 from urlab_client.errors import URLabRPCError, URLabTimeoutError
-from urlab_client.render_client import RenderClient, RenderCaptureHandle
+from urlab_client.render_client import RenderCaptureHandle, RenderClient
 
 
 class FakeConnection:
@@ -187,7 +187,7 @@ def test_first_pending_retry_is_immediate(monkeypatch):
 
 
 def test_failed_install_releases_every_uploaded_blob():
-    connection, data, render = pending_client(fail={"render_source_install"})
+    _connection, data, render = pending_client(fail={"render_source_install"})
     owner = render.claim_owner()
     with pytest.raises(URLabRPCError):
         render.install_xml(owner, "", "<mujoco/>", assets={"mesh.bin": b"mesh"})
@@ -195,7 +195,7 @@ def test_failed_install_releases_every_uploaded_blob():
 
 
 def test_release_failure_does_not_mask_the_install_error():
-    connection, data, render = pending_client(fail={"render_source_install"})
+    _connection, data, render = pending_client(fail={"render_source_install"})
 
     def failing_release(payload):
         raise RuntimeError("release failed")
@@ -211,7 +211,7 @@ _LARGE_QPOS = [0.0] * 9000
 
 
 def test_failed_submit_releases_the_pose_blob():
-    connection, data, render = pending_client(fail={"render_capture_submit"})
+    _connection, data, render = pending_client(fail={"render_capture_submit"})
     owner = render.claim_owner()
     with pytest.raises(URLabRPCError):
         render.submit_qpos(owner, "rev", _LARGE_QPOS, cameras=[{"name": "cam"}], frame_id=1)
@@ -234,7 +234,7 @@ def test_submit_timeout_retires_a_job_the_server_creates_late():
 
 def test_submit_qpos_packs_mocap_and_user_camera_extras():
     import struct
-    connection, data, render = pending_client()
+    connection, _data, render = pending_client()
     owner = render.claim_owner()
     render.submit_qpos(
         owner,

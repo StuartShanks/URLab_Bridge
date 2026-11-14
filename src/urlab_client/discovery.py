@@ -38,9 +38,10 @@ import logging
 import os
 import socket
 import time
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
@@ -147,9 +148,9 @@ def is_owner_entry(data: Mapping[str, Any]) -> bool:
 
 def entry_is_live(
     data: Mapping[str, Any],
-    mtime: Optional[float],
+    mtime: float | None,
     *,
-    now: Optional[float] = None,
+    now: float | None = None,
     ttl_s: float = DEFAULT_REGISTRY_TTL_S,
     local_host: bool = True,
     check_ttl: bool = True,
@@ -191,8 +192,8 @@ def entry_is_live(
 
 
 def parse_host_port(
-    endpoint: str, default_port: Optional[int] = None
-) -> Tuple[str, Optional[int]]:
+    endpoint: str, default_port: int | None = None
+) -> tuple[str, int | None]:
     """Split ``host:port`` / ``scheme://host:port`` into ``(host, port)``.
 
     Single source of truth for endpoint/host parsing (this concept was
@@ -215,7 +216,7 @@ def parse_host_port(
     return host, port
 
 
-def is_local_host(host: Optional[str]) -> bool:
+def is_local_host(host: str | None) -> bool:
     """True if ``host`` names this machine, so a recorded pid can be checked."""
     if not host:
         return True  # no host recorded -> assume it was written locally
@@ -227,7 +228,7 @@ def is_local_host(host: Optional[str]) -> bool:
         return False
 
 
-def _normalize_time(v: Any) -> Optional[float]:
+def _normalize_time(v: Any) -> float | None:
     """Normalize a registry ``registry_written_at`` value to epoch seconds.
 
     Both writers now stamp ISO-8601 UTC. The epoch-int branch stays because a
@@ -239,7 +240,7 @@ def _normalize_time(v: Any) -> Optional[float]:
         return float(v)
     if isinstance(v, str):
         try:
-            return datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+            return datetime.fromisoformat(v).timestamp()
         except ValueError:
             return None
     return None
@@ -249,7 +250,7 @@ def _derive_ports(
     index: int,
     port_base: int = DEFAULT_PORT_BASE,
     port_stride: int = DEFAULT_PORT_STRIDE,
-) -> Tuple[int, int, int]:
+) -> tuple[int, int, int]:
     """(step, state, cam_base) ports for an instance index, matching the UE
     ``PortBase + i*PortStride + {0,1,2}`` derivation."""
     root = port_base + index * port_stride
@@ -302,24 +303,24 @@ class RegistryEntry:
     urlab_version: str = ""
     # Grants: what this instance permits a peer to ask of it (render_owner,
     # camera_rpc, accept_input).
-    capabilities: Tuple[str, ...] = ()
+    capabilities: tuple[str, ...] = ()
     # Protocol/build features of the writer's binary (render_sync, model_upload, ...).
     # Separate from grants: the two carried disjoint vocabularies under the one
     # `capabilities` key, so a pool filtering on a grant could never match an
     # Unreal owner, whose array named only build features.
-    features: Tuple[str, ...] = ()
+    features: tuple[str, ...] = ()
     ngeom: int = 0
     # Joiner fields: what a viewer needs to attach to this instance.
     role: str = ""
     scene: str = ""
-    transports: Tuple[str, ...] = ()
-    bus: Optional[str] = None       # ZMQ viewer PUB (tcp://host:port)
-    control: Optional[str] = None   # ZMQ control REP (tcp://host:port)
-    grpc: Optional[str] = None      # host:port
-    registry_written_at: Optional[float] = None
+    transports: tuple[str, ...] = ()
+    bus: str | None = None       # ZMQ viewer PUB (tcp://host:port)
+    control: str | None = None   # ZMQ control REP (tcp://host:port)
+    grpc: str | None = None      # host:port
+    registry_written_at: float | None = None
     source: str = "registry"
-    registry_path: Optional[str] = None
-    registry_mtime: Optional[float] = None
+    registry_path: str | None = None
+    registry_mtime: float | None = None
 
     @property
     def address(self) -> str:
@@ -334,7 +335,7 @@ class RegistryEntry:
         return pid_alive(self.pid)
 
     def is_stale(
-        self, ttl_s: float = DEFAULT_REGISTRY_TTL_S, now: Optional[float] = None
+        self, ttl_s: float = DEFAULT_REGISTRY_TTL_S, now: float | None = None
     ) -> bool:
         """True if the registry file's mtime is older than ``ttl_s``. Always
         False for entries with no file to age out."""
@@ -343,14 +344,14 @@ class RegistryEntry:
         current = time.time() if now is None else now
         return (current - self.registry_mtime) > ttl_s
 
-    def has_caps(self, require_caps: Optional[Iterable[str]]) -> bool:
+    def has_caps(self, require_caps: Iterable[str] | None) -> bool:
         """True if this instance's grants are a superset of ``require_caps`` (or
         ``require_caps`` is empty / None)."""
         if not require_caps:
             return True
         return set(require_caps).issubset(set(self.capabilities))
 
-    def endpoint_for(self, transport: str) -> Optional[str]:
+    def endpoint_for(self, transport: str) -> str | None:
         """The endpoint a viewer dials for the given transport."""
         if transport == "grpc":
             return self.grpc
@@ -371,9 +372,9 @@ class RegistryEntry:
         cls,
         data: Mapping[str, Any],
         *,
-        path: Optional[str] = None,
-        mtime: Optional[float] = None,
-    ) -> "RegistryEntry":
+        path: str | None = None,
+        mtime: float | None = None,
+    ) -> RegistryEntry:
         """Build from a parsed registry-file dict."""
         index = int(data.get("index", 0) or 0)
         step, state, cam = _derive_ports(index)
@@ -416,7 +417,7 @@ class RegistryEntry:
         )
 
     @classmethod
-    def from_endpoint(cls, endpoint: str) -> "RegistryEntry":
+    def from_endpoint(cls, endpoint: str) -> RegistryEntry:
         """An explicitly-given endpoint, assumed a gRPC ``host:port``.
 
         Nothing is verified: the caller named it, so it is reported as given.
@@ -433,7 +434,7 @@ class RegistryEntry:
         )
 
 
-def _host_of(endpoint: Optional[str]) -> str:
+def _host_of(endpoint: str | None) -> str:
     if not endpoint:
         return ""
     host, _ = parse_host_port(endpoint)
@@ -441,17 +442,17 @@ def _host_of(endpoint: Optional[str]) -> str:
 
 
 def discover(
-    registry_dir: Optional[str] = None,
+    registry_dir: str | None = None,
     *,
-    endpoints: Optional[Iterable[str]] = None,
-    role: Optional[str] = None,
-    require_caps: Optional[Iterable[str]] = None,
+    endpoints: Iterable[str] | None = None,
+    role: str | None = None,
+    require_caps: Iterable[str] | None = None,
     include_busy: bool = True,
     include_dead: bool = False,
     include_stale: bool = False,
     ttl_s: float = DEFAULT_REGISTRY_TTL_S,
     prune: bool = False,
-) -> List[RegistryEntry]:
+) -> list[RegistryEntry]:
     """Every live instance in ``registry_dir``, plus any explicit ``endpoints``.
 
     The one reader of the registry directory. Filters, in order: ``role`` (use
@@ -475,7 +476,7 @@ def discover(
     corrupt file never breaks discovery.
     """
     directory = registry_dir or default_registry_dir()
-    out: List[RegistryEntry] = []
+    out: list[RegistryEntry] = []
     now = time.time()
     if os.path.isdir(directory):
         for path in sorted(glob.glob(os.path.join(directory, "*.json"))):

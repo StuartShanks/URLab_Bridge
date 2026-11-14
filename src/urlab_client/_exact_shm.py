@@ -12,8 +12,7 @@ import sys
 import threading
 import time
 from collections.abc import Mapping
-from typing import Final
-
+from typing import Final, Self
 
 _TOKEN_NAME: Final = re.compile(r"(?:chl|stg|obj|liv)-[0-9a-f]{32}\.bin\Z")
 _REGION_NAME: Final = re.compile(r"urlab-[0-9a-f]{32}\Z")
@@ -39,7 +38,7 @@ class ExactShmSealedView:
     when the last view derived from it is released.
     """
 
-    __slots__ = ("object_name", "byte_length", "sha256", "_view")
+    __slots__ = ("_view", "byte_length", "object_name", "sha256")
 
     def __init__(self, name: str, length: int, digest: str, view: memoryview) -> None:
         self.object_name, self.byte_length, self.sha256 = name, length, digest
@@ -62,7 +61,7 @@ class ExactShmSealedView:
 class ExactShmLiveObject:
     """Retained descriptor/fd for one region-minted mutable live object."""
 
-    __slots__ = ("region_id", "region_generation", "object_name", "byte_length", "_fd", "_creator", "_dir_fd")
+    __slots__ = ("_creator", "_dir_fd", "_fd", "byte_length", "object_name", "region_generation", "region_id")
 
     def __init__(self, region_id: str, generation: int, name: str, length: int,
                  fd: int, *, creator: bool, directory_fd: int) -> None:
@@ -177,13 +176,13 @@ class ExactShmRegionAccess:
 
     __slots__ = (
         "_boot_id",
-        "_region_id",
-        "_region_generation",
-        "_max_blob_bytes",
-        "_directory_fd",
         "_directory_device",
+        "_directory_fd",
         "_directory_inode",
         "_lock",
+        "_max_blob_bytes",
+        "_region_generation",
+        "_region_id",
     )
 
     def __init__(
@@ -214,7 +213,7 @@ class ExactShmRegionAccess:
         region_id: str,
         region_generation: int,
         max_blob_bytes: int,
-    ) -> "ExactShmRegionAccess":
+    ) -> ExactShmRegionAccess:
         if sys.platform != "linux":
             raise ExactShmAccessError("exact payload SHM is supported only on Linux")
         if not isinstance(directory_path, str) or not directory_path:
@@ -240,7 +239,7 @@ class ExactShmRegionAccess:
                 raise ExactShmAccessError(
                     "SHM region directory is not private and creator-owned"
                 )
-            expected_marker = f"{boot}\n{region}\n{generation}\n".encode("utf-8")
+            expected_marker = f"{boot}\n{region}\n{generation}\n".encode()
             if len(expected_marker) > _MAX_MARKER_BYTES:
                 raise ValueError("SHM marker identities are too long")
             marker = _read_relative_file(
@@ -294,7 +293,7 @@ class ExactShmRegionAccess:
         except BaseException:
             pass
 
-    def __enter__(self) -> "ExactShmRegionAccess":
+    def __enter__(self) -> Self:
         if self.closed:
             raise ExactShmAccessError("SHM region access is closed")
         return self
@@ -413,7 +412,7 @@ class ExactShmRegionAccess:
         expires_at_monotonic: float,
         *,
         verify: bool = True,
-    ) -> "ExactShmSealedView":
+    ) -> ExactShmSealedView:
         """Map one sealed object read-only, verifying its digest once."""
 
         deadline = _deadline(expires_at_monotonic)
@@ -473,7 +472,7 @@ class ExactShmRegionAccess:
             raise ValueError("declared_byte_length exceeds the negotiated blob limit")
         return length
 
-    def _borrow_directory(self) -> "_BorrowedDirectory":
+    def _borrow_directory(self) -> _BorrowedDirectory:
         with self._lock:
             if self._directory_fd < 0:
                 raise ExactShmAccessError("SHM region access is closed")

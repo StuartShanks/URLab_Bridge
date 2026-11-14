@@ -13,7 +13,6 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-
 ROBOT_XML = Path(__file__).resolve().parents[2] / "mujoco_menagerie/trossen_wxai/wxai_follower.xml"
 ROBOT_PREFIX = "wxai_"
 ROBOT_TEXTURE = "assets/materials/1k_textures/trossen_BaseColor.png"

@@ -27,12 +27,13 @@ from .data_client import (
     DataClient,
     NetworkPayloadDescriptor,
     NetworkPayloadUpload,
-    ShmPayloadDescriptor,
-    ShmPayloadUpload,
     PayloadLimits,
     PayloadReply,
+    ShmPayloadDescriptor,
+    ShmPayloadUpload,
 )
 from .discovery import RegistryEntry, discover
+from .editor_client import EditorClient, EditorReply
 from .errors import (
     RenderError,
     URLabOutcomeUnknownError,
@@ -40,16 +41,32 @@ from .errors import (
     URLabSessionLostError,
     URLabTimeoutError,
 )
+from .interaction import (
+    InteractionAppliedFrame,
+    InteractionDrag,
+    InteractionGrant,
+    InteractionSourceIdentity,
+    InteractionWrench,
+    MujocoInteractionHandler,
+)
 from .model_transfer import (
     ModelTransferError,
     ModelVersionMismatch,
     export_compiled_model_bundle,
 )
+from .output_reader import (
+    CameraStreamFrame,
+    OutputReader,
+    OutputReaderError,
+    PoseStreamFrame,
+    StreamReopenRequired,
+)
 from .pool import RenderPool, RenderPoolError
+from .pose_producer_service import PoseStreamPublisher
 from .render_client import (
     USER_CAMERA,
-    OwnerLease,
     CameraFrame,
+    OwnerLease,
     RenderCaptureHandle,
     RenderClient,
     RenderOwnerClaim,
@@ -57,12 +74,6 @@ from .render_client import (
     UserPose,
 )
 from .render_server import RenderServer, RenderServerError, RenderServerPool
-from .viewer_client import ViewerClient
-from .editor_client import EditorClient, EditorReply
-from .pose_producer_service import PoseStreamPublisher
-from .interaction import (InteractionAppliedFrame, InteractionDrag, InteractionGrant, InteractionSourceIdentity,
-                          InteractionWrench, MujocoInteractionHandler)
-from .output_reader import CameraStreamFrame, OutputReader, OutputReaderError, PoseStreamFrame, StreamReopenRequired
 from .renderer import Renderer, patch_mujoco, unpatch_mujoco, use_urlab_renderer
 from .simulation_client import (
     ControlClaimResult,
@@ -70,6 +81,7 @@ from .simulation_client import (
     SimulationControlHandle,
     SimulationReply,
 )
+from .viewer_client import ViewerClient
 
 __all__ = [
     # the session client
@@ -117,6 +129,7 @@ __all__ = [
     "Renderer",
     "patch_mujoco",
     "unpatch_mujoco",
+    "use_urlab_renderer",
     # discovery
     "discover",
     "RegistryEntry",
@@ -132,4 +145,5 @@ __all__ = [
     "RenderServerError",
     "ModelTransferError",
     "ModelVersionMismatch",
+    "export_compiled_model_bundle",
 ]

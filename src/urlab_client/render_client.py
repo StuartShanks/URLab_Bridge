@@ -1,14 +1,24 @@
 """Passive typed client for an already-connected render service."""
 from __future__ import annotations
 
-import concurrent.futures, logging, math, struct, threading, time
+import concurrent.futures
+import logging
+import math
+import struct
+import threading
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
 from .connection import Connection, PendingResult
-from .data_client import DataClient, NetworkPayloadDescriptor, PayloadDescriptor, ShmPayloadDescriptor
+from .data_client import (
+    DataClient,
+    NetworkPayloadDescriptor,
+    PayloadDescriptor,
+    ShmPayloadDescriptor,
+)
 from .errors import URLabRPCError, URLabTimeoutError
 from .scene_patch import validate_frame_visualization, validate_scene_patch
 
@@ -67,8 +77,8 @@ def _direction_quaternion(direction: Any, mujoco: Any, np: Any) -> Any:
 
 def poses_from_mjdata(model: Any, data: Any, *, sync_geoms: bool = False, refresh_kinematics: bool = True) -> dict[str, Any]:
     """Legacy MuJoCo extraction helper retained for the pending pool migration."""
-    import numpy as np
     import mujoco
+    import numpy as np
     if refresh_kinematics:
         mujoco.mj_kinematics(model, data); mujoco.mj_comPos(model, data); mujoco.mj_camlight(model, data)
     matrices = np.asarray(data.cam_xmat, np.float64).reshape(int(model.ncam), 9)
@@ -143,7 +153,7 @@ class RenderClient:
     Byte conveniences wait only for payload ingestion and command acknowledgement;
     they never wait for rendering.
     """
-    __slots__ = ("_connection", "_data", "_boot_id", "_session_id")
+    __slots__ = ("_boot_id", "_connection", "_data", "_session_id")
 
     def __init__(self, connection: Connection, data_client: DataClient | None = None) -> None:
         if connection.closed: raise RuntimeError("connection is closed")
@@ -514,9 +524,9 @@ class RenderClient:
         if not isinstance(value, Mapping): raise ValueError("capture materialization payload is invalid")
         boot, session = _string(value.get("boot_id"), "payload.boot_id"), _string(value.get("session_id"), "payload.session_id")
         if (boot, session) != (self._boot_id, self._session_id): raise ValueError("capture payload belongs to a different session")
-        common = dict(blob_id=_string(value.get("blob_id"), "payload.blob_id"), boot_id=boot, session_id=session,
-            byte_length=_positive_int(value.get("byte_length"), "payload.byte_length"), sha256=_string(value.get("sha256"), "payload.sha256"),
-            expires_in_s=_positive(value.get("expires_in_s"), "payload.expires_in_s"), _connection=self._connection)
+        common = {"blob_id": _string(value.get("blob_id"), "payload.blob_id"), "boot_id": boot, "session_id": session,
+            "byte_length": _positive_int(value.get("byte_length"), "payload.byte_length"), "sha256": _string(value.get("sha256"), "payload.sha256"),
+            "expires_in_s": _positive(value.get("expires_in_s"), "payload.expires_in_s"), "_connection": self._connection}
         common["_expires_at_monotonic"] = time.monotonic() + common["expires_in_s"]
         if value.get("transfer") == "network": return NetworkPayloadDescriptor(**common)
         if value.get("transfer") != "shm": raise ValueError("capture payload transfer is invalid")
@@ -643,4 +653,4 @@ def _geom_pose_overrides(values: Sequence[Mapping[str, Any]]) -> list[dict[str, 
                        "position_m": position, "quaternion_wxyz": quaternion})
     return result
 
-__all__ = ["RenderClient", "OwnerLease", "RenderOwnerHandle", "RenderOwnerClaim", "RenderCaptureHandle", "RenderReply", "CameraFrame", "USER_CAMERA", "UserPose", "poses_from_mjdata"]
+__all__ = ["USER_CAMERA", "CameraFrame", "OwnerLease", "RenderCaptureHandle", "RenderClient", "RenderOwnerClaim", "RenderOwnerHandle", "RenderReply", "UserPose", "poses_from_mjdata"]

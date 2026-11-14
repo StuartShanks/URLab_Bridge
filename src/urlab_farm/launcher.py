@@ -33,12 +33,11 @@ import os
 import signal
 import subprocess
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Mapping, Optional
 
 from urlab_client._wire import FLAG_URLABNET as FLAG_NET
-
 from urlab_client.discovery import (
     DEFAULT_GRPC_PORT,
     DEFAULT_PORT_BASE,
@@ -85,7 +84,7 @@ def _editor_binary_name() -> str:
     return "UnrealEditor.exe" if os.name == "nt" else "UnrealEditor"
 
 
-def _engine_editor_from_root(root: str) -> Optional[Path]:
+def _engine_editor_from_root(root: str) -> Path | None:
     platform_dir = "Win64" if os.name == "nt" else "Linux"
     candidate = (
         Path(root) / "Engine" / "Binaries" / platform_dir / _editor_binary_name()
@@ -93,7 +92,7 @@ def _engine_editor_from_root(root: str) -> Optional[Path]:
     return candidate if candidate.is_file() else None
 
 
-def find_editor(explicit: Optional[str] = None) -> Path:
+def find_editor(explicit: str | None = None) -> Path:
     """Resolve the UnrealEditor binary.
 
     Order: ``--editor`` path, then ``$UE_ROOT`` / ``$UNREAL_ENGINE`` engine
@@ -146,7 +145,7 @@ def find_editor(explicit: Optional[str] = None) -> Path:
     )
 
 
-def find_project(explicit: Optional[str] = None) -> Path:
+def find_project(explicit: str | None = None) -> Path:
     """Resolve the ``.uproject`` to launch: ``--project`` if given, else the
     first ``.uproject`` found walking up from the current directory."""
     if explicit:
@@ -175,7 +174,7 @@ def _staged_platform_dir() -> str:
 
 
 def find_packaged_binary(
-    explicit: Optional[str] = None, *, project: Optional[str] = None
+    explicit: str | None = None, *, project: str | None = None
 ) -> Path:
     """Resolve the **cooked packaged** server binary (D1's default target).
 
@@ -227,10 +226,10 @@ def find_packaged_binary(
 
 
 def spawn_detached(
-    cmd: List[str],
+    cmd: list[str],
     log_path: str,
     *,
-    env: Optional[Mapping[str, str]] = None,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.Popen:
     """Spawn a detached Unreal process with std streams discarded (UE logs to
     the ``-abslog`` file). Cross-platform detach: a new process group on
@@ -280,7 +279,7 @@ def build_launch_command(
     log_path: str,
     grpc_base: int = DEFAULT_GRPC_PORT,
     bind: str = "127.0.0.1",
-) -> List[str]:
+) -> list[str]:
     """Assemble the editor command line for one instance.
 
     The port layout rides the consolidated ``-URLabNet=`` flag. It used to be
@@ -298,7 +297,7 @@ def build_launch_command(
         f"grpc={grpc_base + index}",
         f"bind={bind}",
     ])
-    cmd: List[str] = [
+    cmd: list[str] = [
         str(editor),
         str(project),
         f"-{FLAG_NET}={net}",
@@ -320,13 +319,13 @@ def up(
     *,
     port_base: int = DEFAULT_PORT_BASE,
     port_stride: int = DEFAULT_PORT_STRIDE,
-    project: Optional[str] = None,
-    editor: Optional[str] = None,
+    project: str | None = None,
+    editor: str | None = None,
     headless: bool = False,
-    log_dir: Optional[str] = None,
+    log_dir: str | None = None,
     grpc_base: int = DEFAULT_GRPC_PORT,
     bind: str = "127.0.0.1",
-) -> List[LaunchedInstance]:
+) -> list[LaunchedInstance]:
     """Spawn ``count`` editor instances and return their assigned ports.
 
     The instances outlive this call by design (``down`` stops them). They bind
@@ -344,7 +343,7 @@ def up(
     logs_root = log_dir or default_log_dir()
     stamp = time.strftime("%Y%m%d_%H%M%S")
 
-    launched: List[LaunchedInstance] = []
+    launched: list[LaunchedInstance] = []
     for index in range(count):
         step = port_base + index * port_stride
         state = step + 1
@@ -392,6 +391,7 @@ def kill_pid(pid: int, *, timeout_s: float = 5.0) -> bool:
             ["taskkill", "/PID", str(pid), "/T", "/F"],
             capture_output=True,
             text=True,
+            check=False,
         )
     else:
         try:
@@ -482,7 +482,7 @@ def kill_owned_process_group(
     return not owned_process_group_alive(process, process_group)
 
 
-def down(registry_dir: Optional[str] = None) -> List[RegistryEntry]:
+def down(registry_dir: str | None = None) -> list[RegistryEntry]:
     """Terminate every instance in the registry and remove its file.
 
     Returns the list of instances that were acted on (including entries whose
@@ -504,7 +504,7 @@ def down(registry_dir: Optional[str] = None) -> List[RegistryEntry]:
     return instances
 
 
-def ps(registry_dir: Optional[str] = None) -> List[RegistryEntry]:
+def ps(registry_dir: str | None = None) -> list[RegistryEntry]:
     """Return all registry entries (alive and dead) for display."""
     directory = registry_dir or default_registry_dir()
     return discover(directory, include_dead=True, include_stale=True)
@@ -518,8 +518,8 @@ __all__ = [
     "find_editor",
     "find_packaged_binary",
     "find_project",
-    "kill_pid",
     "kill_owned_process_group",
+    "kill_pid",
     "owned_process_group_alive",
     "ps",
     "spawn_detached",

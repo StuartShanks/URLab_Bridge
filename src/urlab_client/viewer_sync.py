@@ -36,16 +36,14 @@ The returned triple drops straight into
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
-
 import numpy as np
 
-__all__ = ["make_scene", "free_camera_pose", "pose_from_passive", "pose_from_scene"]
+__all__ = ["free_camera_pose", "make_scene", "pose_from_passive", "pose_from_scene"]
 
-Pose = Tuple[np.ndarray, np.ndarray, np.ndarray]
+Pose = tuple[np.ndarray, np.ndarray, np.ndarray]
 
 
-def make_scene(model, maxgeom: Optional[int] = None):
+def make_scene(model, maxgeom: int | None = None):
     """A reusable :class:`mujoco.MjvScene` for :func:`free_camera_pose`.
 
     ``mjv_updateScene`` populates the scene's geoms and *raises* if they exceed

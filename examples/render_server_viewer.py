@@ -1,7 +1,14 @@
 """Show actual pixels from typed render captures in an OpenCV window."""
 from __future__ import annotations
-import argparse, time
-import cv2, mujoco, numpy as np
+
+import argparse
+import time
+from pathlib import Path
+
+import cv2
+import mujoco
+import numpy as np
+
 from urlab_client import Connection, DataClient, RenderClient
 from urlab_client.connection import PendingResult
 
@@ -21,7 +28,7 @@ def main() -> None:
     client = RenderClient(connection, DataClient(connection)); owner = None
     try:
         owner = terminal(connection, client.attach_owner()).owner
-        revision = str(terminal(connection, client.install_xml(owner, "", open(args.xml, "rb").read()))["scene_revision"])
+        revision = str(terminal(connection, client.install_xml(owner, "", Path(args.xml).read_bytes()))["scene_revision"])
         frame_id = 0
         while True:
             frame_id += 1; mujoco.mj_step(model, data)

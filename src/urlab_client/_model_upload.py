@@ -42,7 +42,8 @@ from __future__ import annotations
 import hashlib
 import os
 import xml.etree.ElementTree as ET
-from typing import Dict, Iterator, List, Optional, Tuple, Union
+from collections.abc import Iterator
+from typing import Union
 
 # Server-enforced ceiling on the number of assets in one XML source
 # (``FURLabRenderSourceIngress::MaxAssets``); mirrored here so an over-large
@@ -79,9 +80,7 @@ def is_bare_filename(name: str) -> bool:
         return False
     if ":" in name:
         return False
-    if "\0" in name:
-        return False
-    return True
+    return "\x00" not in name
 
 
 def require_bare_filename(name: str) -> str:
@@ -104,7 +103,7 @@ def require_asset_count(count: int) -> int:
     return count
 
 
-def iter_chunks(data: bytes, chunk_bytes: int) -> Iterator[Tuple[int, bytes]]:
+def iter_chunks(data: bytes, chunk_bytes: int) -> Iterator[tuple[int, bytes]]:
     """Yield ``(offset, chunk)`` pairs covering ``data`` in ``chunk_bytes`` slices.
 
     A zero-length blob yields exactly one ``(0, b"")`` pair so the server still
@@ -128,7 +127,7 @@ def iter_chunks(data: bytes, chunk_bytes: int) -> Iterator[Tuple[int, bytes]]:
 # ---------------------------------------------------------------------------
 
 
-def _effective_asset_dirs(root: ET.Element) -> Tuple[str, str]:
+def _effective_asset_dirs(root: ET.Element) -> tuple[str, str]:
     """Compute the effective (meshdir, texturedir) from every ``<compiler>``.
 
     MuJoCo treats these as global settings relative to the main model
@@ -136,9 +135,9 @@ def _effective_asset_dirs(root: ET.Element) -> Tuple[str, str]:
     last one wins. ``assetdir`` is the fallback for whichever of meshdir /
     texturedir is unset.
     """
-    meshdir: Optional[str] = None
-    texturedir: Optional[str] = None
-    assetdir: Optional[str] = None
+    meshdir: str | None = None
+    texturedir: str | None = None
+    assetdir: str | None = None
     for compiler in root.iter("compiler"):
         if compiler.get("meshdir") is not None:
             meshdir = compiler.get("meshdir")
@@ -151,14 +150,14 @@ def _effective_asset_dirs(root: ET.Element) -> Tuple[str, str]:
     return mesh, texture
 
 
-def _resolve_includes(elem: ET.Element, base_dir: str, stack: List[str]) -> None:
+def _resolve_includes(elem: ET.Element, base_dir: str, stack: list[str]) -> None:
     """Splice every ``<include>`` descendant of ``elem`` in place.
 
     ``base_dir`` is the directory of the file that owns ``elem`` (include paths
     are resolved relative to the including file). Nested includes are resolved
     recursively; ``stack`` guards against include cycles.
     """
-    new_children: List[ET.Element] = []
+    new_children: list[ET.Element] = []
     for child in list(elem):
         if child.tag == "include":
             fname = child.get("file")
@@ -188,8 +187,8 @@ def _resolve_includes(elem: ET.Element, base_dir: str, stack: List[str]) -> None
 def flatten_model(
     xml: PathLike,
     *,
-    asset_root: Optional[str] = None,
-) -> Tuple[str, Dict[str, str]]:
+    asset_root: str | None = None,
+) -> tuple[str, dict[str, str]]:
     """Flatten an MJCF model into one self-contained XML with bare asset refs.
 
     Resolves every ``<include>`` / ``<mujocoinclude>`` into the tree so the
@@ -220,7 +219,7 @@ def flatten_model(
 
     mesh_dir, texture_dir = _effective_asset_dirs(root)
 
-    asset_paths: Dict[str, str] = {}
+    asset_paths: dict[str, str] = {}
     for el in root.iter():
         fref = el.get("file")
         if fref is None or el.tag in ("include", "compiler"):
@@ -252,7 +251,7 @@ def flatten_model(
     return ET.tostring(root, encoding="unicode"), asset_paths
 
 
-def _load_xml_text(xml: PathLike, asset_root: Optional[str]) -> Tuple[str, str]:
+def _load_xml_text(xml: PathLike, asset_root: str | None) -> tuple[str, str]:
     """Return ``(xml_text, base_dir)`` for a path / str / bytes / PathLike input.
 
     ``base_dir`` is where includes and asset files resolve from: ``asset_root``

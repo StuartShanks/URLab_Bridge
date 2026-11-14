@@ -8,15 +8,15 @@ import re
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Mapping, TypeAlias
+from typing import Any, TypeAlias
 
 from . import _payload_encoding
-from ._exact_shm import ExactShmAccessError, ExactShmRegionAccess, ExactShmSealedView
+from ._exact_shm import ExactShmAccessError, ExactShmSealedView
 from ._wire.request_envelope import decode_request
 from .connection import Connection, PendingResult, RequestTicket
-
 
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}\Z")
 _MAX_CACHED_SEALED_VIEWS = 16

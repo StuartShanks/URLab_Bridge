@@ -4,7 +4,12 @@ import time
 import msgpack
 import pytest
 
-from urlab_client import Connection, OutputReader, PoseStreamPublisher, StreamReopenRequired
+from urlab_client import (
+    Connection,
+    OutputReader,
+    PoseStreamPublisher,
+    StreamReopenRequired,
+)
 
 
 class _DescribedCameraConnection:

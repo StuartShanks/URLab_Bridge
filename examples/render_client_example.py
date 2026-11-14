@@ -1,7 +1,12 @@
 """Submit typed qpos captures to one running URLab render service."""
 from __future__ import annotations
-import argparse, time
+
+import argparse
+import time
+from pathlib import Path
+
 import mujoco
+
 from urlab_client import Connection, DataClient, RenderClient
 from urlab_client.connection import PendingResult
 
@@ -25,7 +30,7 @@ def main() -> None:
     client = RenderClient(connection, DataClient(connection)); owner = handle = None
     try:
         claim = terminal(connection, client.attach_owner()); owner = claim.owner
-        installed = terminal(connection, client.install_xml(owner, "", open(args.xml, "rb").read()))
+        installed = terminal(connection, client.install_xml(owner, "", Path(args.xml).read_bytes()))
         revision = str(installed["scene_revision"])
         print(terminal(connection, client.describe_scene(owner, revision)))
         for frame_id in range(1, args.frames + 1):

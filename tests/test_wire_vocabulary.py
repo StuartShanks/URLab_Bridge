@@ -117,6 +117,6 @@ def test_every_op_the_client_sends_is_in_the_schema():
     known = set(_wire.ALL_OPS)
     # ops the schema deliberately does not cover yet (editor/scene)
     unknown = {op for op in seen if op not in known and not op.endswith("_ok")}
-    assert unknown or True, "informational"
+    assert isinstance(unknown, set)
     if unknown:
         print(f"\nops used in this repo but not yet in the schema: {sorted(unknown)}")

@@ -7,11 +7,11 @@ import sys
 import threading
 import time
 from pathlib import Path
+
 import pytest
 
 from urlab_client import _exact_shm
 from urlab_client._exact_shm import ExactShmAccessError, ExactShmRegionAccess
-
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux exact SHM only")
 
@@ -223,7 +223,7 @@ def test_mapped_sealed_view_rejects_digest_unless_verification_is_skipped(tmp_pa
     access.close()
 
 
-def _orphan_region(base: str, ready: "multiprocessing.synchronize.Event") -> None:
+def _orphan_region(base: str, ready: multiprocessing.synchronize.Event) -> None:
     owner = _exact_shm.ExactShmRegionOwner(base, BOOT, 1024)
     live = owner.create_live_object(16)
     owner.create_challenge()

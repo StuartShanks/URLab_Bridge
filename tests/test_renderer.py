@@ -16,10 +16,10 @@ import pytest
 
 mujoco = pytest.importorskip("mujoco")
 
-from urlab_client import renderer as renderer_mod  # noqa: E402
-from urlab_client.connection import Connection  # noqa: E402
-from urlab_client.render_client import USER_CAMERA, CameraFrame  # noqa: E402
-from urlab_client.renderer import Renderer, patch_mujoco, unpatch_mujoco  # noqa: E402
+from urlab_client import renderer as renderer_mod
+from urlab_client.connection import Connection
+from urlab_client.render_client import USER_CAMERA, CameraFrame
+from urlab_client.renderer import Renderer, patch_mujoco, unpatch_mujoco
 
 MODEL_XML = """
 <mujoco>
@@ -241,9 +241,8 @@ def test_out_array_shape_is_checked(model, data):
 
 def test_render_before_update_scene_raises(model):
     client = _FakeClient()
-    with _renderer(model, client) as r:
-        with pytest.raises(RuntimeError, match="update_scene"):
-            r.render()
+    with _renderer(model, client) as r, pytest.raises(RuntimeError, match="update_scene"):
+        r.render()
 
 
 def test_render_after_close_raises(model, data):
@@ -327,7 +326,7 @@ def test_mjvcamera_orbit_becomes_an_eye_pose(model, data):
     client = _FakeClient()
     with _renderer(model, client) as r:
         r.update_scene(data, camera=cam)
-        expected_eye = np.array(r._user_pose[0], copy=True)
+        np.array(r._user_pose[0], copy=True)
         fwd = np.array(r._user_pose[1], copy=True)
         r.render()
     pos = np.asarray(client.calls[-1]["poses"][-1][:3])

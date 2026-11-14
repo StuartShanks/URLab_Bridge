@@ -58,18 +58,19 @@ import socket
 import threading
 import time
 import uuid
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import List, Mapping, Optional, Sequence, Tuple
+from typing import Self
 
 from ._wire import (
     CAPABILITY_CLI_TOKENS,
     DELETED_FLAGS,
-    WORKFLOW_VALUES,
     FLAG_TOKENS,
     FLAG_URLABCAPS,
-    FLAG_URLABWORKFLOW,
     FLAG_URLABNET,
     FLAG_URLABSCENE,
+    FLAG_URLABWORKFLOW,
+    WORKFLOW_VALUES,
 )
 from .connection import Connection
 from .data_client import DataClient
@@ -77,11 +78,11 @@ from .errors import URLabTimeoutError
 from .render_client import OwnerLease, RenderClient, RenderOwnerHandle
 
 __all__ = [
-    "RenderServer",
-    "RenderServerPool",
-    "RenderServerError",
     "DEFAULT_GRPC_PORT",
     "DEFAULT_RENDER_MAP",
+    "RenderServer",
+    "RenderServerError",
+    "RenderServerPool",
     "free_port",
 ]
 
@@ -104,7 +105,7 @@ DEFAULT_READY_TIMEOUT_S = 180.0
 # `cameras` token until the split, which is why an instance could authorise ops
 # against cameras it had never built.
 CAP_RPC = CAPABILITY_CLI_TOKENS["rpc"]
-DEFAULT_CAPS: Tuple[str, ...] = (
+DEFAULT_CAPS: tuple[str, ...] = (
     CAP_RPC,
     CAPABILITY_CLI_TOKENS["camera_frames"],
     CAPABILITY_CLI_TOKENS["camera_rpc"],
@@ -130,7 +131,7 @@ class RenderServerError(RuntimeError):
         self,
         message: str,
         *,
-        log_path: Optional[str] = None,
+        log_path: str | None = None,
         log_tail: str = "",
     ) -> None:
         super().__init__(message if not log_tail else f"{message}\n--- log tail ---\n{log_tail}")
@@ -181,7 +182,7 @@ def _port_open(host: str, port: int, *, timeout_s: float = 0.25) -> bool:
         return False
 
 
-def _log_tail(path: Optional[str], lines: int = _LOG_TAIL_LINES) -> str:
+def _log_tail(path: str | None, lines: int = _LOG_TAIL_LINES) -> str:
     """Last ``lines`` of the server's log, best-effort (a missing/locked log is
     not itself an error worth raising over an error)."""
     if not path:
@@ -215,7 +216,7 @@ _INSTANCE_ENV_VARS = frozenset({
 })
 
 
-def instance_env(env: Optional[Mapping[str, str]]) -> dict:
+def instance_env(env: Mapping[str, str] | None) -> dict:
     """The environment for a launched server: ours minus per-instance network
     overrides, with ``env`` merged on top. Replacing the whole environment
     instead would drop HOME/PATH/DISPLAY/XDG_RUNTIME_DIR and Unreal fails to
@@ -299,7 +300,7 @@ def build_server_command(
     binary: str,
     *,
     target: str = "packaged",
-    project: Optional[str] = None,
+    project: str | None = None,
     map_name: str = DEFAULT_RENDER_MAP,
     step_port: int = 5559,
     grpc_port: int = DEFAULT_GRPC_PORT,
@@ -307,13 +308,13 @@ def build_server_command(
     workflow: str = DEFAULT_WORKFLOW,
     caps: Sequence[str] = DEFAULT_CAPS,
     headless: bool = True,
-    cam_max_height: Optional[int] = None,
+    cam_max_height: int | None = None,
     log_path: str = "",
     extra_args: Sequence[str] = (),
     bind: str = "127.0.0.1",
     instance_id: str = "",
-    parent_pid: Optional[int] = None,
-) -> List[str]:
+    parent_pid: int | None = None,
+) -> list[str]:
     """Assemble one render-server command line.
 
     Every flag name comes from the generated wire vocabulary (``_wire``) rather
@@ -343,7 +344,7 @@ def build_server_command(
             "stood up and the RPC port never binds"
         )
 
-    cmd: List[str] = [str(binary)]
+    cmd: list[str] = [str(binary)]
     if target == "editor":
         if not project:
             raise ValueError("target='editor' needs a .uproject path")
@@ -405,16 +406,16 @@ class RenderServer:
     data: str = "network"
     pid: int = 0
     target: str = "packaged"
-    argv: Tuple[str, ...] = ()
-    log_path: Optional[str] = None
+    argv: tuple[str, ...] = ()
+    log_path: str | None = None
     owns_process: bool = True
     process_group: int = 0
     instance_id: str = ""
-    _process: Optional[object] = field(default=None, repr=False)
-    _connection: Optional[Connection] = field(default=None, repr=False)
-    _client: Optional[RenderClient] = field(default=None, repr=False)
-    _owner: Optional[RenderOwnerHandle] = field(default=None, repr=False)
-    _lease: Optional[OwnerLease] = field(default=None, repr=False)
+    _process: object | None = field(default=None, repr=False)
+    _connection: Connection | None = field(default=None, repr=False)
+    _client: RenderClient | None = field(default=None, repr=False)
+    _owner: RenderOwnerHandle | None = field(default=None, repr=False)
+    _lease: OwnerLease | None = field(default=None, repr=False)
     _scene_revision: str = field(default="", repr=False)
     _closed: bool = field(default=False, repr=False)
 
@@ -424,33 +425,33 @@ class RenderServer:
         cls,
         *,
         target: str = "packaged",
-        binary: Optional[str] = None,
-        project: Optional[str] = None,
-        editor: Optional[str] = None,
-        map_name: Optional[str] = None,
+        binary: str | None = None,
+        project: str | None = None,
+        editor: str | None = None,
+        map_name: str | None = None,
         host: str = "127.0.0.1",
-        step_port: Optional[int] = None,
-        grpc_port: Optional[int] = None,
+        step_port: int | None = None,
+        grpc_port: int | None = None,
         index: int = 0,
         auto_port: bool = True,
         workflow: str = DEFAULT_WORKFLOW,
         caps: Sequence[str] = DEFAULT_CAPS,
         headless: bool = True,
-        cam_max_height: Optional[int] = None,
+        cam_max_height: int | None = None,
         extra_args: Sequence[str] = (),
-        env: Optional[Mapping[str, str]] = None,
-        log_path: Optional[str] = None,
-        log_dir: Optional[str] = None,
+        env: Mapping[str, str] | None = None,
+        log_path: str | None = None,
+        log_dir: str | None = None,
         timeout_s: float = DEFAULT_READY_TIMEOUT_S,
         wait: bool = True,
         recv_timeout_ms: int = 10_000,
-        model: Optional[str] = None,
+        model: str | None = None,
         command: str = "grpc",
         data: str = "network",
-        bind: Optional[str] = None,
+        bind: str | None = None,
         exit_with_parent: bool = True,
         _connect_session: bool = True,
-    ) -> "RenderServer":
+    ) -> RenderServer:
         """Spawn a render server and return it once it answers.
 
         ``target`` is ``"packaged"`` (default, D1) or ``"editor"``. The binary
@@ -504,33 +505,33 @@ class RenderServer:
         launcher,
         *,
         target: str,
-        binary: Optional[str],
-        project: Optional[str],
-        editor: Optional[str],
-        map_name: Optional[str],
+        binary: str | None,
+        project: str | None,
+        editor: str | None,
+        map_name: str | None,
         host: str,
-        step_port: Optional[int],
-        grpc_port: Optional[int],
+        step_port: int | None,
+        grpc_port: int | None,
         index: int,
         auto_port: bool,
         workflow: str,
         caps: Sequence[str],
         headless: bool,
-        cam_max_height: Optional[int],
+        cam_max_height: int | None,
         extra_args: Sequence[str],
-        env: Optional[Mapping[str, str]],
-        log_path: Optional[str],
-        log_dir: Optional[str],
+        env: Mapping[str, str] | None,
+        log_path: str | None,
+        log_dir: str | None,
         command: str,
         data: str,
-        bind: Optional[str],
+        bind: str | None,
         exit_with_parent: bool,
         avoid_ports: Sequence[int] = (),
-    ) -> "RenderServer":
+    ) -> RenderServer:
         """Start one server process and register it; does not wait."""
         if target == "packaged":
             exe = str(launcher.find_packaged_binary(binary, project=project))
-            project_path: Optional[str] = None
+            project_path: str | None = None
         elif target == "editor":
             exe = str(launcher.find_editor(editor or binary))
             project_path = str(launcher.find_project(
@@ -551,7 +552,7 @@ class RenderServer:
         want_grpc = int(grpc_port if grpc_port is not None else DEFAULT_GRPC_PORT + index)
         bind_address = _check_bind(bind) if bind is not None else _bind_for_host(host)
         if auto_port:
-            taken = set(int(port) for port in avoid_ports)
+            taken = {int(port) for port in avoid_ports}
             want_step = _free_port_avoiding(want_step, host, taken)
             taken.add(want_step)
             want_grpc = _free_port_avoiding(want_grpc, host, taken)
@@ -604,7 +605,7 @@ class RenderServer:
         *,
         data: str = "auto",
         recv_timeout_ms: int = 10_000,
-    ) -> "RenderServer":
+    ) -> RenderServer:
         """Wrap a server at an exact ``tcp://`` or ``grpc://`` endpoint.
 
         ``owns_process`` is False, so :meth:`close` disconnects but never kills
@@ -628,11 +629,11 @@ class RenderServer:
         cls,
         count: int,
         *,
-        step_port: Optional[int] = None,
-        grpc_port: Optional[int] = None,
+        step_port: int | None = None,
+        grpc_port: int | None = None,
         index: int = 0,
         **kwargs,
-    ) -> "RenderServerPool":
+    ) -> RenderServerPool:
         """Launch ``count`` servers on consecutive ports and return them as a
         :class:`RenderServerPool`, whose ``endpoints`` feed
         :class:`~urlab_client.RenderPool` directly.
@@ -663,9 +664,9 @@ class RenderServer:
         base_step = int(step_port if step_port is not None else 5559)
         base_grpc = int(grpc_port if grpc_port is not None else DEFAULT_GRPC_PORT)
         launcher = _launcher()
-        servers: List[RenderServer] = []
+        servers: list[RenderServer] = []
         try:
-            promised: List[int] = []
+            promised: list[int] = []
             for offset in range(count):
                 spawn_kwargs.update(
                     step_port=base_step + offset * 10, grpc_port=base_grpc + offset,
@@ -691,7 +692,7 @@ class RenderServer:
         *,
         timeout_s: float = DEFAULT_READY_TIMEOUT_S,
         poll_interval_s: float = 0.25,
-    ) -> "RenderServer":
+    ) -> RenderServer:
         """Block until this server answers on its RPC port.
 
         Two things are watched, because they fail differently: the child process
@@ -917,7 +918,7 @@ class RenderServer:
             self._process = None
             logger.info("render server pid=%d terminated=%s", self.pid, gone)
 
-    def __enter__(self) -> "RenderServer":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc) -> None:
@@ -933,21 +934,21 @@ class RenderServerPool:
     """
 
     def __init__(self, servers: Sequence[RenderServer], *, recv_timeout_ms: int = 10_000) -> None:
-        self._servers: List[RenderServer] = list(servers)
+        self._servers: list[RenderServer] = list(servers)
         self._recv_timeout_ms = recv_timeout_ms
         self._pool = None
 
     @property
-    def servers(self) -> List[RenderServer]:
+    def servers(self) -> list[RenderServer]:
         return list(self._servers)
 
     @property
-    def endpoints(self) -> List[str]:
+    def endpoints(self) -> list[str]:
         """Exact command URIs in launch order."""
         return [s.endpoint for s in self._servers]
 
     @property
-    def clients(self) -> List[RenderClient]:
+    def clients(self) -> list[RenderClient]:
         if self._pool is None:
             raise RenderServerError("pool sessions are owned by RenderPool; call pool()")
         return [state.client for state in self._pool._states]
@@ -987,7 +988,7 @@ class RenderServerPool:
         for server in self._servers:
             server.close()
 
-    def __enter__(self) -> "RenderServerPool":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc) -> None:
@@ -999,7 +1000,7 @@ def _read_bytes(path) -> bytes:
         return handle.read()
 
 
-def _install_model_on_pool(farm: "RenderServerPool", model) -> None:
+def _install_model_on_pool(farm: RenderServerPool, model) -> None:
     """Broadcast one model file to every server of ``farm``, by extension.
 
     The file is read before any session is opened, so a bad path fails without
@@ -1020,7 +1021,7 @@ def _install_model_on_pool(farm: "RenderServerPool", model) -> None:
 def _wait_all_ready(servers: Sequence[RenderServer], timeout_s: float) -> None:
     """Wait for every server concurrently; raise the first failure after all
     waits have finished, so no wait thread outlives the call."""
-    errors: List[BaseException] = []
+    errors: list[BaseException] = []
     lock = threading.Lock()
 
     def wait_one(server: RenderServer) -> None:
@@ -1052,7 +1053,7 @@ _SPAWN_KEYS = frozenset(inspect.signature(RenderServer._spawn).parameters) - {
 # A script that forgets its `with` block (or dies on an exception) must still
 # not leave an Unreal process holding a GPU. Servers we spawned are tracked and
 # terminated at interpreter exit; close() removes them from the set.
-_LIVE: "List[RenderServer]" = []
+_LIVE: list[RenderServer] = []
 
 
 def _register(server: RenderServer) -> None:
@@ -1068,7 +1069,7 @@ def _unregister(server: RenderServer) -> None:
 
 @atexit.register
 def _terminate_all() -> None:  # pragma: no cover - exercised by close() tests
-    for server in list(_LIVE):
+    for server in _LIVE:
         server.close()
 
 

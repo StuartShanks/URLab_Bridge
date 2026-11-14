@@ -34,12 +34,19 @@ import ipaddress
 import json
 import logging
 import os
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import (
-    Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, TypeVar, Union,
+    Any,
+    Self,
+    TypeVar,
+    Union,
 )
 
+from .connection import Connection, PendingResult
+from .connection_endpoint import CommandEndpoint
+from .data_client import DataClient
 from .discovery import (
     DEFAULT_GRPC_PORT,
     DEFAULT_REGISTRY_TTL_S,
@@ -48,14 +55,11 @@ from .discovery import (
     discover,
     parse_host_port,
 )
-from .connection import Connection, PendingResult
-from .connection_endpoint import CommandEndpoint
-from .data_client import DataClient
 from .render_client import (
-	OwnerLease,
-	RenderClient,
-	RenderCaptureHandle,
-	RenderOwnerHandle,
+    OwnerLease,
+    RenderCaptureHandle,
+    RenderClient,
+    RenderOwnerHandle,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,7 +82,7 @@ class RenderPoolError(RuntimeError):
     a failed endpoint stays failed: rebuild the pool to replace it.
     """
 
-    def __init__(self, message: str, failures: Dict[str, BaseException]):
+    def __init__(self, message: str, failures: dict[str, BaseException]):
         super().__init__(message)
         self.failures = dict(failures)
 
@@ -95,10 +99,10 @@ class InstanceSpec:
     host: str = ""
     port: int = DEFAULT_GRPC_PORT
     scheme: str = "grpc"
-    target: Optional[str] = None
+    target: str | None = None
 
     @classmethod
-    def from_grpc_target(cls, target: str) -> "InstanceSpec":
+    def from_grpc_target(cls, target: str) -> InstanceSpec:
         endpoint = CommandEndpoint.from_grpc_target(target)
         return cls(host="", port=0, scheme="grpc", target=endpoint.adapter_target)
 
@@ -133,7 +137,7 @@ def _host_literal(host: str) -> str:
     return f"[{host}]"
 
 
-def parse_endpoints(spec: Union[str, Sequence[EndpointLike]]) -> List[InstanceSpec]:
+def parse_endpoints(spec: str | Sequence[EndpointLike]) -> list[InstanceSpec]:
     """Normalise endpoints into ``List[InstanceSpec]``.
 
     Accepts a comma/space-separated string (``"h1:p1, h2:p2"`` -- what a
@@ -151,7 +155,7 @@ def parse_endpoints(spec: Union[str, Sequence[EndpointLike]]) -> List[InstanceSp
     else:
         items = list(spec)
 
-    out: List[InstanceSpec] = []
+    out: list[InstanceSpec] = []
     for it in items:
         if isinstance(it, InstanceSpec):
             out.append(it)
@@ -190,7 +194,7 @@ def _spec_from_entry(entry: RegistryEntry) -> InstanceSpec:
     return InstanceSpec(entry.host, int(entry.step_port), "tcp")
 
 
-def _load_config(path: Optional[str]) -> List[InstanceSpec]:
+def _load_config(path: str | None) -> list[InstanceSpec]:
     """Read a JSON pool config: ``{"instances": [{"host":..,"port":..}, ...]}``
     (a bare top-level list is also accepted). ``path`` falls back to
     ``$URLAB_RENDER_POOL``."""
@@ -203,7 +207,7 @@ def _load_config(path: Optional[str]) -> List[InstanceSpec]:
     insts = cfg.get("instances") if isinstance(cfg, dict) else cfg
     if not insts:
         raise ValueError(f"pool config {path!r} has no 'instances'")
-    out: List[InstanceSpec] = []
+    out: list[InstanceSpec] = []
     for e in insts:
         if isinstance(e, dict):
             out.append(InstanceSpec(
@@ -264,12 +268,12 @@ class RenderPool:
 
     @staticmethod
     def discover(
-        registry_dir: Optional[str] = None,
+        registry_dir: str | None = None,
         *,
-        require_caps: Optional[Iterable[str]] = None,
+        require_caps: Iterable[str] | None = None,
         ttl_s: float = DEFAULT_REGISTRY_TTL_S,
         include_busy: bool = False,
-    ) -> List[RegistryEntry]:
+    ) -> list[RegistryEntry]:
         """Discover free same-host instances from the file registry.
 
         Drops entries whose PID is dead or whose file mtime is older than
@@ -304,7 +308,7 @@ class RenderPool:
         one worker's job overwrite the other's and leak its server-side capture.
         """
         self._specs = parse_endpoints(list(instances))
-        seen: Dict[str, str] = {}
+        seen: dict[str, str] = {}
         for spec in self._specs:
             key = spec.command_uri().lower()
             if key in seen:
@@ -328,25 +332,25 @@ class RenderPool:
         self._closed = False
 
     @classmethod
-    def from_endpoints(cls, endpoints: Union[str, Sequence[EndpointLike]], **kw: Any) -> "RenderPool":
+    def from_endpoints(cls, endpoints: str | Sequence[EndpointLike], **kw: Any) -> RenderPool:
         return cls(parse_endpoints(endpoints), **kw)
 
     @classmethod
-    def from_config(cls, path: Optional[str] = None, **kw: Any) -> "RenderPool":
+    def from_config(cls, path: str | None = None, **kw: Any) -> RenderPool:
         return cls(_load_config(path), **kw)
 
     @classmethod
     def from_registry(
-        cls, registry_dir: Optional[str] = None, *,
-        require_caps: Optional[Iterable[str]] = None, **kw: Any,
-    ) -> "RenderPool":
+        cls, registry_dir: str | None = None, *,
+        require_caps: Iterable[str] | None = None, **kw: Any,
+    ) -> RenderPool:
         found = discover(registry_dir, require_caps=require_caps)
         if not found:
             raise RuntimeError(f"no live instances in {registry_dir or default_registry_dir()!r}")
         return cls(found, **kw)
 
     @property
-    def endpoints(self) -> List[str]:
+    def endpoints(self) -> list[str]:
         return [state.spec.uri for state in self._states]
 
     @property
@@ -638,7 +642,7 @@ class RenderPool:
         assert state.client is not None
         return state.client.wait(result, wait_timeout_s=timeout_s)
 
-    def _parallel(self, fn: Callable[[_RenderEndpointState], Any], opname: str, *, states=None, require_connected=True) -> Dict[str, BaseException]:
+    def _parallel(self, fn: Callable[[_RenderEndpointState], Any], opname: str, *, states=None, require_connected=True) -> dict[str, BaseException]:
         _, failures = self._parallel_results(fn, opname, states=states, require_connected=require_connected)
         return failures
 
@@ -696,20 +700,20 @@ class RenderPool:
         self._closed = True
         for state in self._states: state.executor.shutdown(wait=True)
 
-    def __enter__(self) -> "RenderPool":
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *exc: Any) -> None:
+    def __exit__(self, *exc: object) -> None:
         self.close()
 
 
 __all__ = [
     "ENV_POOL_CONFIG",
     "InstanceSpec",
+    "PoolCameraResult",
+    "PoolCapture",
+    "PoolCapturePart",
     "RenderPool",
     "RenderPoolError",
-	"PoolCapture",
-	"PoolCapturePart",
-	"PoolCameraResult",
     "parse_endpoints",
 ]

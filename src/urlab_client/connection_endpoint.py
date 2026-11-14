@@ -7,7 +7,6 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-
 _DNS_HOST = re.compile(
     r"(?=.{1,253}\Z)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*"
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z"
@@ -27,7 +26,7 @@ class CommandEndpoint:
     target: str | None = None
 
     @classmethod
-    def from_grpc_target(cls, target: str) -> "CommandEndpoint":
+    def from_grpc_target(cls, target: str) -> CommandEndpoint:
         """Wrap an explicit gRPC name-resolver target URI for ``grpc.insecure_channel``."""
         if not isinstance(target, str) or not target.strip():
             raise ValueError("gRPC target must be a non-empty resolver URI")
@@ -47,7 +46,7 @@ class CommandEndpoint:
         return cls(scheme="grpc", host="", port=0, target=target)
 
     @classmethod
-    def parse(cls, uri: str) -> "CommandEndpoint":
+    def parse(cls, uri: str) -> CommandEndpoint:
         if not isinstance(uri, str) or not uri.strip():
             raise ValueError("command endpoint must be a non-empty tcp:// or grpc:// URI")
         if any(character.isspace() or ord(character) < 32 for character in uri):

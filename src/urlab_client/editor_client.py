@@ -12,7 +12,7 @@ EditorReply = Mapping[str, Any] | PendingResult
 class EditorClient:
     """Passive facade over the retained scene, PIE, and outliner operations."""
 
-    __slots__ = ("_connection", "_boot_id", "_session_id", "scene", "pie", "outliner")
+    __slots__ = ("_boot_id", "_connection", "_session_id", "outliner", "pie", "scene")
 
     def __init__(self, connection: Connection) -> None:
         if connection.closed:

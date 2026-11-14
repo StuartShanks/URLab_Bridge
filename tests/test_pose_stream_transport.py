@@ -1,13 +1,25 @@
 from __future__ import annotations
 
 import multiprocessing as mp
-import os, struct, threading, time
+import os
+import struct
+import threading
+import time
 
 import pytest
 
-from urlab_client.locked_latest_frame import HEADER_BYTES, SEQLOCK_OFFSET, LockedLatestFrameReader, LockedLatestFrameWriter
-from urlab_client.pose_stream_codec import decode_pose_frame, encode_pose_frame, pack_dynamic_visualization, validate_stream_identity
 from urlab_client._exact_shm import ExactShmRegionAccess, ExactShmRegionOwner
+from urlab_client.locked_latest_frame import (
+    SEQLOCK_OFFSET,
+    LockedLatestFrameReader,
+    LockedLatestFrameWriter,
+)
+from urlab_client.pose_stream_codec import (
+    decode_pose_frame,
+    encode_pose_frame,
+    pack_dynamic_visualization,
+    validate_stream_identity,
+)
 
 
 def _header(sequence=1, source_time=True):
@@ -119,6 +131,7 @@ def test_coalescing_stop_generation_and_malformed_bounds(tmp_path):
 
 def test_integer_source_time_is_encoded_as_float64():
     import msgpack
+
     from urlab_client.pose_stream_codec import decode_pose_frame, encode_pose_frame
     header = {"producer_boot_id": "boot", "stream_id": "stream", "stream_generation": 1,
               "source_revision": "rev", "sequence": 1, "frame_id": 0,

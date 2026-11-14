@@ -8,22 +8,47 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any
 
 from ._exact_shm import ExactShmRegionOwner, default_shm_base
 from ._wire import generated
 from ._wire.operation_schema import validate_request_body
 from ._wire.request_envelope import (
-    ConnectReply, DisconnectReply, Execution, NetworkDataNegotiation, ReplyEnvelope,
-    ReplyError, ReplyKind, ShmDataNegotiation, WireMap, canonical_request_digest,
-    decode_connect_request, decode_disconnect_request, decode_request, decode_value,
-    encode_connect_reply, encode_disconnect_reply, encode_reply,
+    ConnectReply,
+    DisconnectReply,
+    Execution,
+    NetworkDataNegotiation,
+    ReplyEnvelope,
+    ReplyError,
+    ReplyKind,
+    ShmDataNegotiation,
+    WireMap,
+    canonical_request_digest,
+    decode_connect_request,
+    decode_disconnect_request,
+    decode_request,
+    decode_value,
+    encode_connect_reply,
+    encode_disconnect_reply,
+    encode_reply,
+)
+from .interaction import (
+    InteractionAppliedFrame,
+    InteractionAuthority,
+    InteractionGrant,
+    InteractionOwnerHandler,
+    InteractionSourceIdentity,
+    InteractionWrench,
 )
 from .locked_latest_frame import LATEST_FRAME_LAYOUT_VERSION, LockedLatestFrameWriter
-from .pose_stream_codec import PAYLOAD_FORMAT, STREAM_KIND, encode_pose_frame, pack_dynamic_visualization
-from .interaction import (InteractionAppliedFrame, InteractionAuthority, InteractionGrant,
-                          InteractionOwnerHandler, InteractionSourceIdentity, InteractionWrench)
+from .pose_stream_codec import (
+    PAYLOAD_FORMAT,
+    STREAM_KIND,
+    encode_pose_frame,
+    pack_dynamic_visualization,
+)
 
 
 def _limits(max_blob: int) -> WireMap:
@@ -65,7 +90,7 @@ class _LedgerEntry:
 @dataclass
 class _SessionLedger:
     """Per-session request ledger retired by watermark like the C++ request ledger."""
-    entries: "OrderedDict[int, _LedgerEntry]" = field(default_factory=OrderedDict)
+    entries: OrderedDict[int, _LedgerEntry] = field(default_factory=OrderedDict)
     retired: int = 0
     high: int = 0
 
@@ -117,7 +142,7 @@ _ZMQ_REPEAT_INTERVAL_S = 1.0
 class PoseProducerService:
     """ZMQ command/PUB server with independent protocol-v2 SHM proof."""
 
-    def __init__(self, publisher: "PoseStreamPublisher", *, bind: str = "127.0.0.1") -> None:
+    def __init__(self, publisher: PoseStreamPublisher, *, bind: str = "127.0.0.1") -> None:
         self.publisher, self.bind = publisher, bind
         self._stop = threading.Event(); self._ready: queue.Queue[object] = queue.Queue(1)
         self._frames: queue.Queue[bytes] = queue.Queue(maxsize=1)

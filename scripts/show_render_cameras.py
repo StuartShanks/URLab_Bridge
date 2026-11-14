@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Display one explicitly described URLab camera stream with OpenCV."""
 from __future__ import annotations
+
 import argparse
-import cv2, numpy as np
+
+import cv2
+import numpy as np
+
 from urlab_client import Connection, DataClient, OutputReader
 
 

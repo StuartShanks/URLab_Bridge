@@ -21,11 +21,16 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from urlab_client import Connection, DataClient, PoseStreamPublisher, RenderServer, ViewerClient
+from urlab_client import (
+    Connection,
+    DataClient,
+    PoseStreamPublisher,
+    RenderServer,
+    ViewerClient,
+)
 from urlab_client._model_upload import flatten_model
 from urlab_client.connection import PendingResult
 from urlab_client.render_client import poses_from_mjdata
-
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_XML = ROOT / "UnrealRoboticsLab/third_party/MuJoCo/src/model/flex/bunny.xml"

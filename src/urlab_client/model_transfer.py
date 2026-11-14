@@ -42,7 +42,7 @@ import struct
 import tempfile
 import xml.etree.ElementTree as ET
 import zlib
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 import numpy as np
 
@@ -76,7 +76,7 @@ class ModelVersionMismatch(ModelTransferError):
     names both rather than leaving the caller to guess which end is wrong.
     """
 
-    def __init__(self, client_version: str, server_version: Optional[str], reason: str) -> None:
+    def __init__(self, client_version: str, server_version: str | None, reason: str) -> None:
         server = (f"runs {server_version}" if server_version
                   else "did not report its MuJoCo version")
         super().__init__(
@@ -100,7 +100,7 @@ def local_mujoco_version() -> str:
     return str(mujoco.__version__)
 
 
-def server_mujoco_version(server: Any = None) -> Optional[str]:
+def server_mujoco_version(server: Any = None) -> str | None:
     """MuJoCo version the render server reports, or ``None`` when unknown.
 
     ``server`` may be a :class:`~urlab_client.RenderServer`, a
@@ -140,7 +140,7 @@ def _reported_version(server: Any) -> str:
     return ""
 
 
-def model_fingerprint(model: Any) -> Dict[str, Any]:
+def model_fingerprint(model: Any) -> dict[str, Any]:
     """A cheap structural identity for an ``MjModel``.
 
     Counts plus body and camera names: enough to catch ``mj_saveLastXML``
@@ -148,7 +148,7 @@ def model_fingerprint(model: Any) -> Dict[str, Any]:
     """
     import mujoco  # lazy
 
-    def names(objtype, count: int) -> Tuple[str, ...]:
+    def names(objtype, count: int) -> tuple[str, ...]:
         out = []
         for i in range(int(count)):
             name = mujoco.mj_id2name(model, objtype, i)
@@ -165,7 +165,7 @@ def model_fingerprint(model: Any) -> Dict[str, Any]:
     }
 
 
-def _visual_fingerprint(model: Any) -> Dict[str, Any]:
+def _visual_fingerprint(model: Any) -> dict[str, Any]:
     """Structural identity for rendering (ignoring actuator count ``nu``)."""
     fp = dict(model_fingerprint(model))
     fp.pop("nu", None)
@@ -214,7 +214,7 @@ def _encode_png(image: np.ndarray) -> bytes:
 
 def _encode_mesh_msh(
     model: Any, mesh_id: int, *, bake_transform: bool = True
-) -> Tuple[bytes, bool]:
+) -> tuple[bytes, bool]:
     """Serialize compiled mesh ``mesh_id`` from ``model`` into MuJoCo ``.msh`` bytes.
 
     Returns ``(msh_bytes, has_positive_volume)``.
@@ -308,7 +308,7 @@ def _encode_mesh_msh(
         pad = np.repeat(unique_corners[:1], pad_count, axis=0)
         unique_corners = np.vstack([unique_corners, pad])
 
-    nvbuf = int(len(unique_corners))
+    nvbuf = len(unique_corners)
     nnbuf = nvbuf
     ntbuf = nvbuf if has_uv else 0
     nfbuf = f_num
@@ -331,7 +331,7 @@ def _encode_mesh_msh(
 
 def _encode_texture_png(
     model: Any, tex_id: int
-) -> Tuple[bytes, str, Optional[str], Optional[str]]:
+) -> tuple[bytes, str, str | None, str | None]:
     """Serialize compiled texture ``tex_id`` from ``model`` into PNG bytes.
 
     Returns ``(png_bytes, type_str, gridsize, gridlayout)``.
@@ -363,8 +363,8 @@ def _encode_texture_png(
     else:
         type_str = "2d"
 
-    gridsize: Optional[str] = None
-    gridlayout: Optional[str] = None
+    gridsize: str | None = None
+    gridlayout: str | None = None
     if type_str in ("cube", "skybox"):
         if c != 3:
             # MuJoCo requires 3 channels for cube/skybox textures loaded from PNG.
@@ -385,12 +385,12 @@ def _encode_texture_png(
 
 def _rewrite_xml_with_extracted_assets(
     model: Any, xml_text: str
-) -> Tuple[str, Dict[str, bytes]]:
+) -> tuple[str, dict[str, bytes]]:
     """Rewrite ``xml_text`` so all meshes, textures, and hfields use in-memory assets."""
     import mujoco  # lazy
 
     root = ET.fromstring(xml_text)
-    assets: Dict[str, bytes] = {}
+    assets: dict[str, bytes] = {}
 
     for compiler in root.findall("compiler"):
         for attr in ("meshdir", "texturedir", "assetdir", "strippath"):
@@ -524,7 +524,7 @@ def _fmt_floats(values: Any) -> str:
     return " ".join(f"{float(x):.9g}" for x in np.asarray(values).reshape(-1))
 
 
-def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
+def synthesize_xml_and_assets(model: Any) -> tuple[str, dict[str, bytes]]:
     """Synthesize a self-contained ``(xml_text, assets)`` bundle directly from ``MjModel``.
 
     Used when ``mj_saveLastXML`` is unavailable (for example when ``model`` was
@@ -533,7 +533,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
     """
     import mujoco  # lazy
 
-    assets: Dict[str, bytes] = {}
+    assets: dict[str, bytes] = {}
     root = ET.Element("mujoco", {"model": "synthesized"})
     ET.SubElement(
         root,
@@ -596,7 +596,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
         or int(model.nhfield) > 0
     ):
         asset_elem = ET.SubElement(root, "asset")
-        tex_names: Dict[int, str] = {}
+        tex_names: dict[int, str] = {}
         for tid in range(int(model.ntex)):
             tname = (
                 mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_TEXTURE, tid)
@@ -624,7 +624,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
                 t_attrib["gridlayout"] = gridlayout
             ET.SubElement(asset_elem, "texture", t_attrib)
 
-        mat_names: Dict[int, str] = {}
+        mat_names: dict[int, str] = {}
         role_map = {
             1: "rgb",
             2: "normal",
@@ -677,7 +677,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
                             {"role": role_map[role_idx], "texture": tex_names[tid]},
                         )
 
-        mesh_names: Dict[int, str] = {}
+        mesh_names: dict[int, str] = {}
         for mesh_id in range(int(model.nmesh)):
             ms_name = (
                 mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_MESH, mesh_id)
@@ -702,7 +702,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
                 },
             )
 
-        hfield_names: Dict[int, str] = {}
+        hfield_names: dict[int, str] = {}
         for hid in range(int(model.nhfield)):
             hname = (
                 mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_HFIELD, hid)
@@ -756,7 +756,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
             if int(model.jnt_bodyid[jid]) != body_id:
                 continue
             jtype = jnt_type_map.get(int(model.jnt_type[jid]), "hinge")
-            j_attrib: Dict[str, str] = {"type": jtype}
+            j_attrib: dict[str, str] = {"type": jtype}
             jname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, jid)
             if jname:
                 j_attrib["name"] = jname
@@ -790,7 +790,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
                 mujoco.mju_mulPose(out_pos, out_quat, g_pos, g_quat, neg_pos, neg_quat)
                 g_pos, g_quat = out_pos, out_quat
 
-            g_attrib: Dict[str, str] = {
+            g_attrib: dict[str, str] = {
                 "type": gtype_str,
                 "pos": _fmt_floats(g_pos),
                 "quat": _fmt_floats(g_quat),
@@ -822,7 +822,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
                 continue
             stype_id = int(model.site_type[sid])
             stype_str, nsize = geom_type_map.get(stype_id, ("sphere", 1))
-            s_attrib: Dict[str, str] = {
+            s_attrib: dict[str, str] = {
                 "type": stype_str,
                 "pos": _fmt_floats(model.site_pos[sid]),
                 "quat": _fmt_floats(model.site_quat[sid]),
@@ -843,7 +843,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
         for cid in range(int(model.ncam)):
             if int(model.cam_bodyid[cid]) != body_id:
                 continue
-            c_attrib: Dict[str, str] = {
+            c_attrib: dict[str, str] = {
                 "pos": _fmt_floats(model.cam_pos[cid]),
                 "quat": _fmt_floats(model.cam_quat[cid]),
                 "fovy": f"{float(model.cam_fovy[cid]):.6g}",
@@ -887,7 +887,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
                 is_directional = int(model.light_type[lid]) == dir_enum
             else:
                 is_directional = False
-            l_attrib: Dict[str, str] = {
+            l_attrib: dict[str, str] = {
                 "pos": _fmt_floats(model.light_pos[lid]),
                 "dir": _fmt_floats(model.light_dir[lid]),
                 "directional": "true" if is_directional else "false",
@@ -913,7 +913,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
         for child_id in range(1, int(model.nbody)):
             if int(model.body_parentid[child_id]) != body_id:
                 continue
-            b_attrib: Dict[str, str] = {
+            b_attrib: dict[str, str] = {
                 "pos": _fmt_floats(model.body_pos[child_id]),
                 "quat": _fmt_floats(model.body_quat[child_id]),
             }
@@ -946,7 +946,7 @@ def synthesize_xml_and_assets(model: Any) -> Tuple[str, Dict[str, bytes]]:
 
 def recover_xml_and_assets(
     model: Any, spec: Any = None
-) -> Optional[Tuple[str, Dict[str, bytes]]]:
+) -> tuple[str, dict[str, bytes]] | None:
     """Recover or synthesize ``(xml_text, assets)`` from an in-memory ``MjModel``.
 
     1. If ``mj_saveLastXML`` succeeds and matches ``model``'s fingerprint, any
@@ -962,7 +962,7 @@ def recover_xml_and_assets(
 
     with tempfile.TemporaryDirectory(prefix="urlab_xml_") as tmp:
         path = os.path.join(tmp, "recovered.xml")
-        raw_xml: Optional[str] = None
+        raw_xml: str | None = None
         try:
             mujoco.mj_saveLastXML(path, model)
             if os.path.isfile(path):
@@ -1002,7 +1002,7 @@ def recover_xml_and_assets(
     return None
 
 
-def export_compiled_model_bundle(model: Any) -> Tuple[bytes, Dict[str, bytes]]:
+def export_compiled_model_bundle(model: Any) -> tuple[bytes, dict[str, bytes]]:
     """Export ``(xml_bytes, assets)`` in memory from any compiled ``MjModel``."""
     recovered = recover_xml_and_assets(model)
     if recovered is not None:
@@ -1012,7 +1012,7 @@ def export_compiled_model_bundle(model: Any) -> Tuple[bytes, Dict[str, bytes]]:
     return xml_text.encode("utf-8"), assets
 
 
-def recover_xml(model: Any) -> Optional[str]:
+def recover_xml(model: Any) -> str | None:
     """MJCF text for ``model``, or ``None`` when it cannot be recovered without assets."""
     import mujoco  # lazy
 
@@ -1066,8 +1066,8 @@ def send_model(
     server: Any,
     model: Any,
     *,
-    model_xml: Optional[Any] = None,
-    asset_root: Optional[str] = None,
+    model_xml: Any | None = None,
+    asset_root: str | None = None,
     allow_version_skew: bool = False,
 ) -> str:
     """Put ``model`` on a :class:`~urlab_client.RenderServer` and return the

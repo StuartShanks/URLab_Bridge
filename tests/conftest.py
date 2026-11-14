@@ -28,7 +28,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import pytest
 
@@ -97,7 +97,7 @@ def synthetic_mjb(mujoco_mod, tmp_path_factory) -> bytes:
 
 
 @pytest.fixture(scope="session")
-def base_handshake(mujoco_mod, synthetic_mjb) -> Dict[str, Any]:
+def base_handshake(mujoco_mod, synthetic_mjb) -> dict[str, Any]:
     """A canned `hello_ok` reply using the synthetic MJB."""
     return {
         "op": "hello_ok",
@@ -168,7 +168,7 @@ class MockStepServer:
     appended to `.received` so tests can assert on the request shape.
     """
 
-    def __init__(self, zmq_mod, msgpack_mod, port: Optional[int] = None):
+    def __init__(self, zmq_mod, msgpack_mod, port: int | None = None):
         self._zmq = zmq_mod
         self._msgpack = msgpack_mod
         self._ctx = zmq_mod.Context()
@@ -184,12 +184,12 @@ class MockStepServer:
         self._socket.setsockopt(zmq_mod.RCVTIMEO, 500)
 
         self.port = port
-        self.replies: List[Dict[str, Any]] = []
-        self.received: List[Dict[str, Any]] = []
+        self.replies: list[dict[str, Any]] = []
+        self.received: list[dict[str, Any]] = []
         # Meta requests are recorded separately so they don't shift
         # `received[]` indices for tests that introspect specific
         # post-handshake ops. Empty for any test that doesn't introspect.
-        self.received_meta: List[Dict[str, Any]] = []
+        self.received_meta: list[dict[str, Any]] = []
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()

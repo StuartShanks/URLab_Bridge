@@ -25,13 +25,11 @@ immutable request ticket for an explicit recovery attempt.
 
 from __future__ import annotations
 
-from typing import Optional
-
 ERR_BAD_REQUEST = "bad_request"
 
 
 class URLabRPCError(RuntimeError):
-    def __init__(self, code: str, message: str, *, op: Optional[str] = None):
+    def __init__(self, code: str, message: str, *, op: str | None = None):
         super().__init__(f"[{code}] {message} (op={op!r})")
         self.code = code
         self.message = message
@@ -82,8 +80,8 @@ class URLabTimeoutError(URLabRPCError, TimeoutError):
         description: str,
         *,
         waited_s: float,
-        server_alive: Optional[bool] = None,
-        op: Optional[str] = None,
+        server_alive: bool | None = None,
+        op: str | None = None,
     ):
         if server_alive is True:
             tail = " (server alive but slow)"
@@ -103,5 +101,5 @@ class RenderError(URLabRPCError):
     """A render process or typed capture operation returned a coded error."""
 
     def __init__(self, message: str, *, code: str = ERR_BAD_REQUEST,
-                 op: Optional[str] = None) -> None:
+                 op: str | None = None) -> None:
         super().__init__(code, message, op=op)

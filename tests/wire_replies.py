@@ -28,15 +28,14 @@ unchanged so callers can override fields per-test."""
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
-
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Generic shapes
 # ---------------------------------------------------------------------------
 
 
-def error(code: str, message: str = "", *, op: str = "error") -> Dict[str, Any]:
+def error(code: str, message: str = "", *, op: str = "error") -> dict[str, Any]:
     """The ONE error envelope (wire policy P1): `{op: "error", code, message}`.
 
     Any op handler on any face emits exactly this in place of `<op>_ok`. The
@@ -53,14 +52,14 @@ def error(code: str, message: str = "", *, op: str = "error") -> Dict[str, Any]:
 
 def render_hello_ok(*, scene: str = "",
                       ngeom: int = 0,
-                      capabilities: Optional[List[str]] = None,
-                      features: Optional[List[str]] = None,
+                      capabilities: list[str] | None = None,
+                      features: list[str] | None = None,
                       model_format: str = "mjb",
                       model: bytes = b"",
-                      vfs_assets: Optional[Dict[str, bytes]] = None,
+                      vfs_assets: dict[str, bytes] | None = None,
                       bus: str = "",
                       mujoco_version: str = "",
-                      **extra: Any) -> Dict[str, Any]:
+                      **extra: Any) -> dict[str, Any]:
     """The ONE `render_hello` reply shape (wire policy P4).
 
     Exactly these keys, on every face and for every `model_format`. Deleted
@@ -84,11 +83,11 @@ def render_hello_ok(*, scene: str = "",
     }
 
 
-def render_perturb_ok(**extra: Any) -> Dict[str, Any]:
+def render_perturb_ok(**extra: Any) -> dict[str, Any]:
     return {"op": "render_perturb_ok", **extra}
 
 
-def render_load_ok(**extra: Any) -> Dict[str, Any]:
+def render_load_ok(**extra: Any) -> dict[str, Any]:
     return {"op": "render_load_ok", **extra}
 
 
@@ -100,7 +99,7 @@ def render_load_ok(**extra: Any) -> Dict[str, Any]:
 def import_xml_ok(*, blueprint_class_path: str = "",
                   blueprint_short_name: str = "",
                   imported_now: bool = True,
-                  **extra: Any) -> Dict[str, Any]:
+                  **extra: Any) -> dict[str, Any]:
     return {
         "op": "import_xml_ok",
         "blueprint_class_path": blueprint_class_path,
@@ -110,18 +109,18 @@ def import_xml_ok(*, blueprint_class_path: str = "",
     }
 
 
-def op_started(*, job_id: str = "job_1", **extra: Any) -> Dict[str, Any]:
+def op_started(*, job_id: str = "job_1", **extra: Any) -> dict[str, Any]:
     """Async editor-op kickoff reply: the op runs on a game-thread job and the
     client polls op_status(job_id)."""
     return {"op": "op_started", "job_id": job_id, "state": "running", **extra}
 
 
 def op_status_ok(*, job_id: str = "job_1", state: str = "running",
-                 result: Optional[Dict[str, Any]] = None,
-                 progress: Optional[str] = None, **extra: Any) -> Dict[str, Any]:
+                 result: dict[str, Any] | None = None,
+                 progress: str | None = None, **extra: Any) -> dict[str, Any]:
     """op_status poll reply. ``state`` in {running, done, failed}; ``result`` is
     the original op reply once terminal."""
-    out: Dict[str, Any] = {"op": "op_status_ok", "job_id": job_id, "state": state, **extra}
+    out: dict[str, Any] = {"op": "op_status_ok", "job_id": job_id, "state": state, **extra}
     if progress is not None:
         out["progress"] = progress
     if result is not None:
@@ -129,15 +128,15 @@ def op_status_ok(*, job_id: str = "job_1", state: str = "running",
     return out
 
 
-def create_level_ok(*, level_path: str, **extra: Any) -> Dict[str, Any]:
+def create_level_ok(*, level_path: str, **extra: Any) -> dict[str, Any]:
     return {"op": "create_level_ok", "level_path": level_path, **extra}
 
 
-def load_level_ok(*, level_path: str, **extra: Any) -> Dict[str, Any]:
+def load_level_ok(*, level_path: str, **extra: Any) -> dict[str, Any]:
     return {"op": "load_level_ok", "level_path": level_path, **extra}
 
 
-def save_level_ok(*, level_path: str, **extra: Any) -> Dict[str, Any]:
+def save_level_ok(*, level_path: str, **extra: Any) -> dict[str, Any]:
     return {"op": "save_level_ok", "level_path": level_path, **extra}
 
 
@@ -145,11 +144,11 @@ def spawn_actor_ok(*, actor_id: str = "",
                    actor_name: str = "",
                    actor_path: str = "",
                    blueprint_class_path: str = "",
-                   location: Optional[List[float]] = None,
-                   rotation_quat: Optional[List[float]] = None,
+                   location: list[float] | None = None,
+                   rotation_quat: list[float] | None = None,
                    requires_pie_restart: bool = False,
                    was_existing: bool = False,
-                   **extra: Any) -> Dict[str, Any]:
+                   **extra: Any) -> dict[str, Any]:
     return {
         "op": "spawn_actor_ok",
         "actor_id": actor_id,
@@ -168,11 +167,11 @@ def spawn_light_ok(*, actor_id: str = "",
                    actor_name: str = "",
                    actor_path: str = "",
                    light_class: str = "",
-                   location: Optional[List[float]] = None,
-                   rotation_quat: Optional[List[float]] = None,
+                   location: list[float] | None = None,
+                   rotation_quat: list[float] | None = None,
                    intensity: float = 0.0,
-                   color: Optional[List[float]] = None,
-                   **extra: Any) -> Dict[str, Any]:
+                   color: list[float] | None = None,
+                   **extra: Any) -> dict[str, Any]:
     return {
         "op": "spawn_light_ok",
         "actor_id": actor_id,
@@ -189,12 +188,12 @@ def spawn_light_ok(*, actor_id: str = "",
 
 def remove_actor_ok(*, target: str = "",
                      requires_pie_restart: bool = False,
-                     **extra: Any) -> Dict[str, Any]:
+                     **extra: Any) -> dict[str, Any]:
     return {"op": "remove_actor_ok", "target": target,
             "requires_pie_restart": requires_pie_restart, **extra}
 
 
-def set_actor_transform_ok(*, target: str = "", **extra: Any) -> Dict[str, Any]:
+def set_actor_transform_ok(*, target: str = "", **extra: Any) -> dict[str, Any]:
     return {"op": "set_actor_transform_ok", "target": target, **extra}
 
 
@@ -205,14 +204,14 @@ def set_actor_transform_ok(*, target: str = "", **extra: Any) -> Dict[str, Any]:
 
 def begin_pie_ok(*, state: str,
                  compile_error: str = "",
-                 handshake_payload: Optional[Dict[str, Any]] = None,
-                 **extra: Any) -> Dict[str, Any]:
+                 handshake_payload: dict[str, Any] | None = None,
+                 **extra: Any) -> dict[str, Any]:
     """PIE begin reply. `state` is one of: ready, compile_failed, timeout.
 
     On `state="ready"` callers should pass a `handshake_payload` so the
     bridge can re-absorb the new world. compile_failed / timeout replies
     omit the payload."""
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "op": "begin_pie_ok",
         "state": state,
         "compile_error": compile_error,
@@ -223,16 +222,16 @@ def begin_pie_ok(*, state: str,
     return out
 
 
-def stop_pie_ok(**extra: Any) -> Dict[str, Any]:
+def stop_pie_ok(**extra: Any) -> dict[str, Any]:
     return {"op": "stop_pie_ok", **extra}
 
 
 def pie_status_ok(*, state: str,
                   compile_error: str = "",
-                  sim_time: Optional[float] = None,
-                  **extra: Any) -> Dict[str, Any]:
+                  sim_time: float | None = None,
+                  **extra: Any) -> dict[str, Any]:
     """PIE status reply. `state` is one of: off, compiling, compile_failed, ready."""
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "op": "pie_status_ok",
         "state": state,
         "compile_error": compile_error,
@@ -248,33 +247,33 @@ def pie_status_ok(*, state: str,
 # ---------------------------------------------------------------------------
 
 
-def list_actors_ok(*, actors: Optional[List[Dict[str, Any]]] = None,
-                   **extra: Any) -> Dict[str, Any]:
+def list_actors_ok(*, actors: list[dict[str, Any]] | None = None,
+                   **extra: Any) -> dict[str, Any]:
     return {"op": "list_actors_ok", "actors": list(actors or []), **extra}
 
 
-def list_blueprints_ok(*, blueprints: Optional[List[Dict[str, Any]]] = None,
-                       **extra: Any) -> Dict[str, Any]:
+def list_blueprints_ok(*, blueprints: list[dict[str, Any]] | None = None,
+                       **extra: Any) -> dict[str, Any]:
     return {"op": "list_blueprints_ok",
             "blueprints": list(blueprints or []),
             **extra}
 
 
-def select_actor_ok(*, target: str = "", **extra: Any) -> Dict[str, Any]:
+def select_actor_ok(*, target: str = "", **extra: Any) -> dict[str, Any]:
     return {"op": "select_actor_ok", "target": target, **extra}
 
 
-def add_quick_convert_ok(*, target: str = "", **extra: Any) -> Dict[str, Any]:
+def add_quick_convert_ok(*, target: str = "", **extra: Any) -> dict[str, Any]:
     return {"op": "add_quick_convert_ok", "target": target, **extra}
 
 
-def remove_quick_convert_ok(*, target: str = "", **extra: Any) -> Dict[str, Any]:
+def remove_quick_convert_ok(*, target: str = "", **extra: Any) -> dict[str, Any]:
     return {"op": "remove_quick_convert_ok", "target": target, **extra}
 
 
-def find_actors_ok(*, actors: Optional[List[Dict[str, Any]]] = None,
+def find_actors_ok(*, actors: list[dict[str, Any]] | None = None,
                    in_pie: bool = False,
-                   **extra: Any) -> Dict[str, Any]:
+                   **extra: Any) -> dict[str, Any]:
     return {"op": "find_actors_ok",
             "actors": list(actors or []),
             "in_pie": bool(in_pie),
@@ -282,11 +281,11 @@ def find_actors_ok(*, actors: Optional[List[Dict[str, Any]]] = None,
 
 
 def get_actor_bounds_ok(*, actor_name: str = "",
-                        min: Optional[List[float]] = None,
-                        max: Optional[List[float]] = None,
-                        center: Optional[List[float]] = None,
-                        extents: Optional[List[float]] = None,
-                        **extra: Any) -> Dict[str, Any]:
+                        min: list[float] | None = None,
+                        max: list[float] | None = None,
+                        center: list[float] | None = None,
+                        extents: list[float] | None = None,
+                        **extra: Any) -> dict[str, Any]:
     return {"op": "get_actor_bounds_ok",
             "actor_name": actor_name,
             "min": list(min or [0.0, 0.0, 0.0]),
@@ -296,10 +295,10 @@ def get_actor_bounds_ok(*, actor_name: str = "",
             **extra}
 
 
-def snapshot_ok(*, actors: Optional[List[Dict[str, Any]]] = None,
+def snapshot_ok(*, actors: list[dict[str, Any]] | None = None,
                 in_pie: bool = False,
                 level_path: str = "",
-                **extra: Any) -> Dict[str, Any]:
+                **extra: Any) -> dict[str, Any]:
     return {"op": "snapshot_ok",
             "actors": list(actors or []),
             "in_pie": bool(in_pie),
@@ -311,7 +310,7 @@ def duplicate_actor_ok(*, actor_id: str = "",
                        actor_name: str = "",
                        actor_path: str = "",
                        blueprint_class_path: str = "",
-                       **extra: Any) -> Dict[str, Any]:
+                       **extra: Any) -> dict[str, Any]:
     return {"op": "duplicate_actor_ok",
             "actor_id": actor_id,
             "actor_name": actor_name,
@@ -320,8 +319,8 @@ def duplicate_actor_ok(*, actor_id: str = "",
             **extra}
 
 
-def actor_hierarchy_ok(*, root: Optional[Dict[str, Any]] = None,
-                       **extra: Any) -> Dict[str, Any]:
+def actor_hierarchy_ok(*, root: dict[str, Any] | None = None,
+                       **extra: Any) -> dict[str, Any]:
     return {"op": "actor_hierarchy_ok",
             "root": root or {"name": "", "class": "", "location": [0, 0, 0], "children": []},
             **extra}
@@ -333,11 +332,11 @@ def actor_hierarchy_ok(*, root: Optional[Dict[str, Any]] = None,
 
 
 def step_ok(*, time: float = 0.0, step: int = 0,
-            arts: Optional[Dict[str, Any]] = None,
-            sim_time: Optional[Dict[str, int]] = None,
-            wall_time: Optional[Dict[str, int]] = None,
-            **extra: Any) -> Dict[str, Any]:
-    out: Dict[str, Any] = {
+            arts: dict[str, Any] | None = None,
+            sim_time: dict[str, int] | None = None,
+            wall_time: dict[str, int] | None = None,
+            **extra: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
         "op": "step_ok",
         "time": float(time),
         "step": int(step),
@@ -351,14 +350,14 @@ def step_ok(*, time: float = 0.0, step: int = 0,
     return out
 
 
-def art_block(*, qpos: Optional[List[float]] = None,
-                           qvel: Optional[List[float]] = None,
-                           ctrl: Optional[List[float]] = None,
-                           act: Optional[List[float]] = None,
-                           sensors: Optional[Dict[str, List[float]]] = None,
-                           **extra: Any) -> Dict[str, Any]:
+def art_block(*, qpos: list[float] | None = None,
+                           qvel: list[float] | None = None,
+                           ctrl: list[float] | None = None,
+                           act: list[float] | None = None,
+                           sensors: dict[str, list[float]] | None = None,
+                           **extra: Any) -> dict[str, Any]:
     """One articulation's slice of a step_ok `arts` map."""
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "qpos": list(qpos or []),
         "qvel": list(qvel or []),
         "ctrl": list(ctrl or []),
@@ -370,18 +369,18 @@ def art_block(*, qpos: Optional[List[float]] = None,
 
 
 def reset_ok(*, time: float = 0.0, step: int = 0,
-             **extra: Any) -> Dict[str, Any]:
+             **extra: Any) -> dict[str, Any]:
     return {"op": "reset_ok", "time": float(time), "step": int(step), **extra}
 
 
-def set_qpos_ok(*, target: str = "", **extra: Any) -> Dict[str, Any]:
+def set_qpos_ok(*, target: str = "", **extra: Any) -> dict[str, Any]:
     return {"op": "set_qpos_ok", "target": target, **extra}
 
 
 def set_mocap_pose_ok(*, body: str = "",
-                      pos: Optional[List[float]] = None,
-                      quat: Optional[List[float]] = None,
-                      **extra: Any) -> Dict[str, Any]:
+                      pos: list[float] | None = None,
+                      quat: list[float] | None = None,
+                      **extra: Any) -> dict[str, Any]:
     return {"op": "set_mocap_pose_ok",
             "body": body,
             "pos": list(pos or [0.0, 0.0, 0.0]),
@@ -390,9 +389,9 @@ def set_mocap_pose_ok(*, body: str = "",
 
 
 def read_mocap_pose_ok(*, body: str = "",
-                       pos: Optional[List[float]] = None,
-                       quat: Optional[List[float]] = None,
-                       **extra: Any) -> Dict[str, Any]:
+                       pos: list[float] | None = None,
+                       quat: list[float] | None = None,
+                       **extra: Any) -> dict[str, Any]:
     return {"op": "read_mocap_pose_ok",
             "body": body,
             "pos": list(pos or [0.0, 0.0, 0.0]),
@@ -402,8 +401,8 @@ def read_mocap_pose_ok(*, body: str = "",
 
 def get_contacts_ok(*, n_contacts: int = 0,
                     truncated: bool = False,
-                    contacts: Optional[List[Dict[str, Any]]] = None,
-                    **extra: Any) -> Dict[str, Any]:
+                    contacts: list[dict[str, Any]] | None = None,
+                    **extra: Any) -> dict[str, Any]:
     return {"op": "get_contacts_ok",
             "n_contacts": int(n_contacts),
             "truncated": bool(truncated),
@@ -411,38 +410,38 @@ def get_contacts_ok(*, n_contacts: int = 0,
             **extra}
 
 
-def draw_marker_ok(**extra: Any) -> Dict[str, Any]:
+def draw_marker_ok(**extra: Any) -> dict[str, Any]:
     return {"op": "draw_marker_ok", **extra}
 
 
-def draw_line_ok(**extra: Any) -> Dict[str, Any]:
+def draw_line_ok(**extra: Any) -> dict[str, Any]:
     return {"op": "draw_line_ok", **extra}
 
 
-def draw_box_ok(**extra: Any) -> Dict[str, Any]:
+def draw_box_ok(**extra: Any) -> dict[str, Any]:
     return {"op": "draw_box_ok", **extra}
 
 
-def draw_axes_ok(**extra: Any) -> Dict[str, Any]:
+def draw_axes_ok(**extra: Any) -> dict[str, Any]:
     return {"op": "draw_axes_ok", **extra}
 
 
-def draw_arrow_ok(**extra: Any) -> Dict[str, Any]:
+def draw_arrow_ok(**extra: Any) -> dict[str, Any]:
     return {"op": "draw_arrow_ok", **extra}
 
 
-def clear_markers_ok(**extra: Any) -> Dict[str, Any]:
+def clear_markers_ok(**extra: Any) -> dict[str, Any]:
     return {"op": "clear_markers_ok", **extra}
 
 
-def set_overlay_text_ok(**extra: Any) -> Dict[str, Any]:
+def set_overlay_text_ok(**extra: Any) -> dict[str, Any]:
     return {"op": "set_overlay_text_ok", **extra}
 
 
-def _camera_pose_fields(*, location: Optional[List[float]] = None,
-                        rotation_quat: Optional[List[float]] = None,
-                        rotation_euler: Optional[List[float]] = None,
-                        fov: float = 90.0) -> Dict[str, Any]:
+def _camera_pose_fields(*, location: list[float] | None = None,
+                        rotation_quat: list[float] | None = None,
+                        rotation_euler: list[float] | None = None,
+                        fov: float = 90.0) -> dict[str, Any]:
     return {
         "location":       list(location       or [0.0, 0.0, 0.0]),
         "rotation_quat":  list(rotation_quat  or [0.0, 0.0, 0.0, 1.0]),
@@ -451,35 +450,35 @@ def _camera_pose_fields(*, location: Optional[List[float]] = None,
     }
 
 
-def set_camera_ok(**fields: Any) -> Dict[str, Any]:
+def set_camera_ok(**fields: Any) -> dict[str, Any]:
     return {"op": "set_camera_ok", **_camera_pose_fields(**fields)}
 
 
-def get_camera_ok(**fields: Any) -> Dict[str, Any]:
+def get_camera_ok(**fields: Any) -> dict[str, Any]:
     return {"op": "get_camera_ok", **_camera_pose_fields(**fields)}
 
 
-def frame_actor_ok(**fields: Any) -> Dict[str, Any]:
+def frame_actor_ok(**fields: Any) -> dict[str, Any]:
     return {"op": "frame_actor_ok", **_camera_pose_fields(**fields)}
 
 
-def set_viewport_mode_ok(*, mode: str = "lit", **extra: Any) -> Dict[str, Any]:
+def set_viewport_mode_ok(*, mode: str = "lit", **extra: Any) -> dict[str, Any]:
     # Plugin replies with op="set_mode_ok" for set_viewport_mode (shared op name).
     return {"op": "set_mode_ok", "mode": mode, **extra}
 
 
-def track_actor_ok(*, tracked_actor_path: str = "", **extra: Any) -> Dict[str, Any]:
+def track_actor_ok(*, tracked_actor_path: str = "", **extra: Any) -> dict[str, Any]:
     return {"op": "track_actor_ok",
             "tracked_actor_path": tracked_actor_path,
             **extra}
 
 
-def untrack_ok(*, was_tracking: bool = False, **extra: Any) -> Dict[str, Any]:
+def untrack_ok(*, was_tracking: bool = False, **extra: Any) -> dict[str, Any]:
     return {"op": "untrack_ok", "was_tracking": bool(was_tracking), **extra}
 
 
-def list_keyframes_ok(*, keyframes: Optional[List[Dict[str, Any]]] = None,
-                      **extra: Any) -> Dict[str, Any]:
+def list_keyframes_ok(*, keyframes: list[dict[str, Any]] | None = None,
+                      **extra: Any) -> dict[str, Any]:
     return {"op": "list_keyframes_ok",
             "keyframes": list(keyframes or []),
             **extra}
@@ -487,9 +486,9 @@ def list_keyframes_ok(*, keyframes: Optional[List[Dict[str, Any]]] = None,
 
 def spawn_grid_ok(*, count: int = 0,
                   blueprint_class_path: str = "",
-                  actors: Optional[List[Dict[str, Any]]] = None,
+                  actors: list[dict[str, Any]] | None = None,
                   requires_pie_restart: bool = False,
-                  **extra: Any) -> Dict[str, Any]:
+                  **extra: Any) -> dict[str, Any]:
     return {"op": "spawn_grid_ok",
             "count": int(count),
             "blueprint_class_path": blueprint_class_path,
@@ -500,26 +499,26 @@ def spawn_grid_ok(*, count: int = 0,
 
 def set_mode_ok(*, previous_mode: str = "freerun",
                 current_mode: str,
-                **extra: Any) -> Dict[str, Any]:
+                **extra: Any) -> dict[str, Any]:
     return {"op": "set_mode_ok", "previous_mode": previous_mode,
             "current_mode": current_mode, **extra}
 
 
 def configure_controller_ok(*, articulation: str = "",
-                            **extra: Any) -> Dict[str, Any]:
+                            **extra: Any) -> dict[str, Any]:
     return {"op": "configure_controller_ok", "articulation": articulation, **extra}
 
 
-def set_camera_delay_ok(*, cameras: Optional[Dict[str, Any]] = None,
-                        **extra: Any) -> Dict[str, Any]:
+def set_camera_delay_ok(*, cameras: dict[str, Any] | None = None,
+                        **extra: Any) -> dict[str, Any]:
     """Echo of the per-camera latency / capture-rate config the server applied
     (delay_s / jitter_s / clock / on_state_change / max_fps), keyed by canonical
     camera name."""
     return {"op": "set_camera_delay_ok", "cameras": dict(cameras or {}), **extra}
 
 
-def set_sim_options_ok(*, options: Optional[Dict[str, Any]] = None,
-                       **extra: Any) -> Dict[str, Any]:
+def set_sim_options_ok(*, options: dict[str, Any] | None = None,
+                       **extra: Any) -> dict[str, Any]:
     """Echo of mjOption fields written by set_sim_options. The server
     returns the resulting m_model->opt.* values (not just what the
     caller asked to set), but the test factory only fills the fields

@@ -5,12 +5,11 @@ import time
 
 import pytest
 
-from urlab_client.connection import Connection
+from urlab_client.connection import Connection, PendingResult
+from urlab_client.interaction import InteractionAppliedFrame, InteractionWrench
 from urlab_client.locked_latest_frame import LockedLatestFrameReader
 from urlab_client.pose_producer_service import PoseStreamPublisher
 from urlab_client.pose_stream_codec import decode_pose_frame
-from urlab_client.connection import PendingResult
-from urlab_client.interaction import InteractionAppliedFrame, InteractionWrench
 
 
 class _Authority:

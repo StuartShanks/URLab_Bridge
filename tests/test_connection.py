@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-import queue
 import os
+import queue
 import threading
 import time
+from collections.abc import Callable, Iterator
 from concurrent import futures
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, dataclass
 from types import MappingProxyType
-from typing import Any, Callable, Iterator
+from typing import Any
 
 import pytest
 import zmq
@@ -18,12 +19,12 @@ from urlab_client._wire.request_envelope import (
     ConnectReply,
     DisconnectReply,
     Execution,
+    NetworkDataNegotiation,
     ProtocolError,
     ReplyEnvelope,
     ReplyError,
     ReplyKind,
     RequestEnvelope,
-    NetworkDataNegotiation,
     ShmDataNegotiation,
     WireMap,
     decode_connect_request,
@@ -44,7 +45,6 @@ from urlab_client.errors import (
     URLabSessionLostError,
     URLabTimeoutError,
 )
-
 
 _DROP_REPLY = object()
 
@@ -343,6 +343,7 @@ class _GrpcServer:
     def __init__(self, handler: Handler) -> None:
         grpc = pytest.importorskip("grpc")
         from google.rpc import status_pb2
+
         from urlab_client.transports._dmenv import load_stubs
         dm_env_rpc_pb2, dm_env_rpc_pb2_grpc, urlab_dm_env_rpc_pb2 = load_stubs()
         owner = self
@@ -573,8 +574,12 @@ def test_prepare_freezes_exact_envelope_and_validates_generated_body() -> None:
 
 
 def test_request_id_exhaustion_and_foreign_tickets_are_rejected() -> None:
-    with _server() as first_server, _server() as second_server:
-        with Connection(first_server.uri) as first, Connection(second_server.uri) as second:
+    with (
+        _server() as first_server,
+        _server() as second_server,
+        Connection(first_server.uri) as first,
+        Connection(second_server.uri) as second,
+    ):
             first.connect()
             second.connect()
             ticket = first.prepare("simulation_describe", {})

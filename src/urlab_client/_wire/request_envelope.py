@@ -8,15 +8,14 @@ semantics for operation validation and canonical hashing.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from enum import Enum
 import hashlib
 import math
 import struct
 import unicodedata
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from enum import Enum
 from typing import TypeAlias
-
 
 MAX_SIGNED_64 = (1 << 63) - 1
 MIN_SIGNED_64 = -(1 << 63)
@@ -127,7 +126,7 @@ class ConnectReply:
     services: tuple[str, ...]
     permissions: tuple[str, ...]
     data_offers: tuple[str, ...]
-    data_negotiation: "DataNegotiation"
+    data_negotiation: DataNegotiation
     limits: WireMap
 
 
@@ -1001,13 +1000,13 @@ def decode_reply(
     request_id = _integer(root["request_id"], "request_id", positive=True)
     if version != 2 or request_id > MAX_SIGNED_64:
         raise _fail("envelope_field_value", "reply routing integer is outside protocol 2")
-    common = dict(
-        protocol_version=version,
-        boot_id=_identifier(root["boot_id"], "boot_id", limits),
-        session_id=_identifier(root["session_id"], "session_id", limits),
-        request_id=request_id,
-        op=_identifier(root["op"], "op", limits),
-    )
+    common = {
+        "protocol_version": version,
+        "boot_id": _identifier(root["boot_id"], "boot_id", limits),
+        "session_id": _identifier(root["session_id"], "session_id", limits),
+        "request_id": request_id,
+        "op": _identifier(root["op"], "op", limits),
+    }
     outcome = next(iter(outcomes))
     if outcome == "result":
         result = root["result"]

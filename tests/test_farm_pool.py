@@ -21,11 +21,8 @@ import os
 import socket
 import time
 
-import pytest
-
 from urlab_client.discovery import (
     DEFAULT_PORT_BASE,
-    DEFAULT_PORT_STRIDE,
     RegistryEntry,
     _derive_ports,
     default_registry_dir,

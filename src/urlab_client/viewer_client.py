@@ -9,9 +9,9 @@ from .connection import Connection, PendingResult
 from .connection_endpoint import CommandEndpoint
 from .data_client import DataClient, PayloadDescriptor
 from .errors import URLabTimeoutError
+from .interaction import InteractionAppliedFrame, InteractionGrant, InteractionWrench
 from .render_client import RenderOwnerClaim, RenderOwnerHandle
 from .scene_patch import validate_scene_patch
-from .interaction import InteractionAppliedFrame, InteractionGrant, InteractionWrench
 
 ViewerReply = Mapping[str, Any] | PendingResult
 
@@ -19,7 +19,7 @@ ViewerReply = Mapping[str, Any] | PendingResult
 class ViewerClient:
     """Viewer owner, source, stream, camera and scene patch operations."""
 
-    __slots__ = ("_connection", "_data", "_boot_id", "_session_id")
+    __slots__ = ("_boot_id", "_connection", "_data", "_session_id")
 
     def __init__(self, connection: Connection, data_client: DataClient | None = None) -> None:
         if connection.closed:

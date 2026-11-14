@@ -7,7 +7,10 @@ they copied, so they never block or delay the writer.
 """
 from __future__ import annotations
 
-import os, struct, threading, time
+import os
+import struct
+import threading
+import time
 
 from ._exact_shm import ExactShmLiveObject
 

@@ -24,7 +24,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from typing import List, Optional, Sequence
+from collections.abc import Sequence
 
 from urlab_client.discovery import (
     DEFAULT_GRPC_PORT,
@@ -118,7 +118,7 @@ def _fmt_caps(caps: Sequence[str]) -> str:
 
 
 def _cmd_ps(args: argparse.Namespace) -> int:
-    instances: List[RegistryEntry] = launcher.ps(args.registry_dir)
+    instances: list[RegistryEntry] = launcher.ps(args.registry_dir)
     registry_dir = args.registry_dir or default_registry_dir()
     if not instances:
         print(f"no instances registered under {registry_dir}")
@@ -140,7 +140,7 @@ def _cmd_ps(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point. Returns a process exit code."""
     parser = _build_parser()
     args = parser.parse_args(argv)

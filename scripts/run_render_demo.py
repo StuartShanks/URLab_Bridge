@@ -6,8 +6,13 @@ printed command URI and exact source identity. The producer never claims viewer
 ownership or configures a remote process.
 """
 from __future__ import annotations
-import argparse, struct, time
+
+import argparse
+import struct
+import time
+
 import mujoco
+
 from urlab_client import PoseStreamPublisher
 
 

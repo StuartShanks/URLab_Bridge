@@ -8,11 +8,11 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from .camera_stream_codec import decode_camera_frame, validate_camera_stream_identity
 from .connection import Connection, PendingResult
 from .data_client import DataClient
 from .locked_latest_frame import LATEST_FRAME_LAYOUT_VERSION, LockedLatestFrameReader
 from .pose_stream_codec import decode_pose_frame, validate_stream_identity
-from .camera_stream_codec import decode_camera_frame, validate_camera_stream_identity
 
 
 class OutputReaderError(RuntimeError):
@@ -100,19 +100,19 @@ class OutputReader:
         """The most recent frame returned by ``read_latest`` since ``open``."""
         return self._last_frame
 
-    def open(self, *, timeout_ms: int | float | None = None) -> dict[str, Any]:
+    def open(self, *, timeout_ms: float | None = None) -> dict[str, Any]:
         return self._open_described("pose_stream_describe", {}, validate_stream_identity,
                                     "pose", timeout_ms)
 
     def open_camera(self, camera_name: str, *,
-                    timeout_ms: int | float | None = None) -> dict[str, Any]:
+                    timeout_ms: float | None = None) -> dict[str, Any]:
         if not isinstance(camera_name, str) or not camera_name:
             raise ValueError("camera_name must be a non-empty string")
         return self._open_described("camera_stream_describe", {"camera_name": camera_name},
                                     validate_camera_stream_identity, "camera", timeout_ms)
 
     def _open_described(self, op: str, body: dict[str, Any], validator: Any,
-                        kind_name: str, timeout_ms: int | float | None) -> dict[str, Any]:
+                        kind_name: str, timeout_ms: float | None) -> dict[str, Any]:
         if self._identity is not None: raise RuntimeError("output reader is already open")
         self._thread_id = threading.get_ident()
         try:

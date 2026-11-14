@@ -1,7 +1,10 @@
 import msgpack
 import pytest
 
-from urlab_client.camera_stream_codec import decode_camera_frame, validate_camera_stream_identity
+from urlab_client.camera_stream_codec import (
+    decode_camera_frame,
+    validate_camera_stream_identity,
+)
 
 
 def descriptor():

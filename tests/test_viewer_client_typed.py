@@ -1,8 +1,13 @@
 from types import SimpleNamespace
+
 import pytest
 
+from urlab_client.interaction import (
+    InteractionGrant,
+    InteractionSourceIdentity,
+    InteractionWrench,
+)
 from urlab_client.viewer_client import ViewerClient
-from urlab_client.interaction import InteractionGrant, InteractionSourceIdentity, InteractionWrench
 
 
 class FakeConnection:

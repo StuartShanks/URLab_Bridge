@@ -11,13 +11,12 @@ import math
 import queue
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Self
 
 from ._exact_shm import ExactShmAccessError, ExactShmRegionAccess
-from .connection_endpoint import CommandEndpoint
 from ._wire import generated as wire_generated
 from ._wire.operation_schema import validate_request_body
 from ._wire.request_envelope import (
@@ -27,7 +26,6 @@ from ._wire.request_envelope import (
     DisconnectReply,
     DisconnectRequest,
     Execution,
-    ReplyEnvelope,
     ReplyKind,
     RequestEnvelope,
     RequestEnvelopeError,
@@ -42,6 +40,7 @@ from ._wire.request_envelope import (
     encode_disconnect_request,
     encode_request,
 )
+from .connection_endpoint import CommandEndpoint
 from .errors import (
     SESSION_LOST_CODES,
     URLabOutcomeUnknownError,
@@ -49,7 +48,6 @@ from .errors import (
     URLabSessionLostError,
     URLabTimeoutError,
 )
-
 
 _PROTOCOL_VERSION = 2
 _POLL_INTERVAL_MS = 50
@@ -96,7 +94,7 @@ class RequestTicket:
 
         return self._state.started_at_monotonic
 
-    def expires_at_monotonic(self, expires_in_s: int | float) -> float:
+    def expires_at_monotonic(self, expires_in_s: float) -> float:
         """Anchor a relative retained-result lifetime to this ticket's start."""
 
         if (
@@ -506,7 +504,7 @@ class Connection:
             ) from self._startup_error
 
     @staticmethod
-    def _validate_timeout(timeout_ms: int | float) -> float:
+    def _validate_timeout(timeout_ms: float) -> float:
         if (
             isinstance(timeout_ms, bool)
             or not isinstance(timeout_ms, (int, float))
@@ -564,7 +562,7 @@ class Connection:
             raise RuntimeError("connection is closed")
         return published.shm_access
 
-    def connect(self, *, recv_timeout_ms: int | float | None = None) -> ConnectionMetadata:
+    def connect(self, *, recv_timeout_ms: float | None = None) -> ConnectionMetadata:
         """Establish the v2 session once, safely across concurrent callers."""
 
         timeout_s = (
@@ -695,7 +693,7 @@ class Connection:
         self,
         ticket: RequestTicket,
         *,
-        timeout_ms: int | float | None = None,
+        timeout_ms: float | None = None,
     ) -> Mapping[str, Any] | PendingResult:
         """Perform one attempt of an immutable request; never retries implicitly."""
 
@@ -727,7 +725,7 @@ class Connection:
         op: str,
         body: Mapping[str, Any],
         *,
-        timeout_ms: int | float | None = None,
+        timeout_ms: float | None = None,
     ) -> Mapping[str, Any] | PendingResult:
         """Prepare and perform one protocol-2 request attempt."""
 
@@ -770,7 +768,7 @@ class Connection:
         self,
         payload: bytes,
         op: str,
-        timeout_ms: int | float | None,
+        timeout_ms: float | None,
         decoder: Callable[[bytes], Any],
         ticket: RequestTicket | None = None,
     ) -> Any:
@@ -1870,7 +1868,7 @@ class Connection:
         if access is not None:
             access.close()
 
-    def __enter__(self) -> Connection:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_: object) -> None:

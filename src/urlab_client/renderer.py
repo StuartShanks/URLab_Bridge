@@ -69,13 +69,14 @@ import os
 import socket
 import threading
 import weakref
-from typing import Any, Dict, Mapping, Optional, Sequence, Tuple, Type, Union
+from collections.abc import Mapping, Sequence
+from typing import Any, Self
 
 import numpy as np
 
 from . import viewer_sync
-from .model_transfer import compiled_model_bytes, recover_xml, recover_xml_and_assets
 from .errors import URLabRPCError, URLabTimeoutError
+from .model_transfer import compiled_model_bytes, recover_xml, recover_xml_and_assets
 from .render_client import USER_CAMERA, OwnerLease, RenderClient, _direction_quaternion
 from .render_server import RenderServer
 
@@ -90,14 +91,14 @@ _MODE_INSTANCE = "instance"
 _NEUTRAL_GEOMETRY = 1
 _NEUTRAL_BODY = 2
 
-_DEFAULT_PROBE_ENDPOINTS: Tuple[str, ...] = (
+_DEFAULT_PROBE_ENDPOINTS: tuple[str, ...] = (
     "tcp://127.0.0.1:8086",
     "grpc://127.0.0.1:8085",
     "tcp://127.0.0.1:5559",
     "grpc://127.0.0.1:50055",
     "grpc://127.0.0.1:50051",
 )
-_LAST_AUTO_ATTACHED_RENDERER: Optional["weakref.ReferenceType[Renderer]"] = None
+_LAST_AUTO_ATTACHED_RENDERER: weakref.ReferenceType[Renderer] | None = None
 
 
 def _normalize_endpoint(endpoint: str) -> str:
@@ -123,7 +124,7 @@ def _probe_tcp_endpoint(endpoint: str, timeout_s: float = 0.05) -> bool:
         return False
 
 
-def _discover_default_endpoint() -> Optional[str]:
+def _discover_default_endpoint() -> str | None:
     for env_key in ("URLAB_ENDPOINT", "URLAB_RENDER_ENDPOINT"):
         val = os.environ.get(env_key, "").strip()
         if val:
@@ -135,7 +136,7 @@ def _discover_default_endpoint() -> Optional[str]:
 
 
 _DECODE_POOL_LOCK = threading.Lock()
-_DECODE_POOL: Optional[concurrent.futures.ThreadPoolExecutor] = None
+_DECODE_POOL: concurrent.futures.ThreadPoolExecutor | None = None
 
 
 def _get_decode_pool() -> concurrent.futures.ThreadPoolExecutor:
@@ -185,7 +186,7 @@ def _probe_fast_rgb_copy() -> bool:
         return False
 
 
-_FAST_RGB_OK: Optional[bool] = None
+_FAST_RGB_OK: bool | None = None
 
 
 def _fast_rgb_copy(src: np.ndarray, dst: np.ndarray) -> bool:
@@ -259,15 +260,15 @@ class Renderer:
         max_geom: int = 10000,
         font_scale: Any = None,
         *,
-        client: Optional[RenderClient] = None,
-        endpoint: Optional[str] = None,
-        uri: Optional[str] = None,
-        server: Optional[RenderServer] = None,
-        launch: Optional[Dict[str, Any]] = None,
-        model_xml: Optional[Any] = None,
-        asset_root: Optional[str] = None,
-        spec: Optional[Any] = None,
-        assets: Optional[Mapping[str, bytes]] = None,
+        client: RenderClient | None = None,
+        endpoint: str | None = None,
+        uri: str | None = None,
+        server: RenderServer | None = None,
+        launch: dict[str, Any] | None = None,
+        model_xml: Any | None = None,
+        asset_root: str | None = None,
+        spec: Any | None = None,
+        assets: Mapping[str, bytes] | None = None,
         allow_version_skew: bool = False,
         delay: float = 0.0,
         timeout_ms: int = 10_000,
@@ -281,16 +282,16 @@ class Renderer:
                 raise ValueError("pass at most one of endpoint= or uri=")
             endpoint = uri
 
-        self._client: Optional[RenderClient] = None
-        self._server: Optional[RenderServer] = None
+        self._client: RenderClient | None = None
+        self._server: RenderServer | None = None
         self._owns_client = False
         self._owns_server = False
-        self._lease: Optional[OwnerLease] = None
+        self._lease: OwnerLease | None = None
         self._closed = False
 
         self._model = model
         self._spec = spec
-        self._explicit_assets: Optional[Dict[str, bytes]] = (
+        self._explicit_assets: dict[str, bytes] | None = (
             dict(assets) if assets is not None else None
         )
         self._height = int(height)
@@ -310,11 +311,11 @@ class Renderer:
         self._owner = None
         self._revision = ""
         self._frame_id = 0
-        self._depth_clip_cache: Dict[Tuple[str, str], Tuple[float, float]] = {}
+        self._depth_clip_cache: dict[tuple[str, str], tuple[float, float]] = {}
 
         self._data: Any = None
         self._camera_name: str = USER_CAMERA
-        self._user_pose: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+        self._user_pose: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
 
         self._route = ""
         try:
@@ -337,10 +338,10 @@ class Renderer:
     def _connect(
         self,
         *,
-        client: Optional[RenderClient],
-        endpoint: Optional[str],
-        server: Optional[RenderServer],
-        launch: Optional[Dict[str, Any]],
+        client: RenderClient | None,
+        endpoint: str | None,
+        server: RenderServer | None,
+        launch: dict[str, Any] | None,
     ) -> None:
         """Resolve where to render: an injected client, an existing server, an
         endpoint to attach to, or -- the default -- a server we spawn and own.
@@ -382,11 +383,11 @@ class Renderer:
         return self.client.wait(value, wait_timeout_s=timeout_s)
 
     def _install_model(
-        self, model_xml: Any, asset_root: Optional[str], allow_version_skew: bool
-    ) -> Tuple[str, Any]:
+        self, model_xml: Any, asset_root: str | None, allow_version_skew: bool
+    ) -> tuple[str, Any]:
         assert self._owner is not None
         if model_xml is not None:
-            assets: Dict[str, bytes] = (
+            assets: dict[str, bytes] = (
                 dict(self._explicit_assets) if self._explicit_assets is not None else {}
             )
             if isinstance(model_xml, (str, os.PathLike)) and os.path.isfile(model_xml):
@@ -449,7 +450,7 @@ class Renderer:
         return self._client
 
     @property
-    def server(self) -> Optional[RenderServer]:
+    def server(self) -> RenderServer | None:
         return self._server
 
     @property
@@ -477,8 +478,8 @@ class Renderer:
     def update_scene(
         self,
         data: Any,
-        camera: Union[int, str, Any] = -1,
-        scene_option: Optional[Any] = None,
+        camera: int | str | Any = -1,
+        scene_option: Any | None = None,
     ) -> None:
         import mujoco  # lazy
 
@@ -491,7 +492,7 @@ class Renderer:
         self._data = data
         self._camera_name, self._user_pose = self._wire_camera(cam)
 
-    def _resolve_camera(self, camera: Union[int, str, Any]) -> Any:
+    def _resolve_camera(self, camera: int | str | Any) -> Any:
         import mujoco  # lazy
 
         if isinstance(camera, mujoco.MjvCamera):
@@ -519,7 +520,7 @@ class Renderer:
 
     def _wire_camera(
         self, cam: Any
-    ) -> Tuple[str, Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]]:
+    ) -> tuple[str, tuple[np.ndarray, np.ndarray, np.ndarray] | None]:
         import mujoco  # lazy
 
         if int(cam.type) == int(mujoco.mjtCamera.mjCAMERA_FIXED):
@@ -539,7 +540,7 @@ class Renderer:
                 )
         return USER_CAMERA, viewer_sync.pose_from_scene(self._scene)
 
-    def render(self, *, out: Optional[np.ndarray] = None) -> np.ndarray:
+    def render(self, *, out: np.ndarray | None = None) -> np.ndarray:
         if self._closed or self._client is None:
             raise RuntimeError("render cannot be called after close.")
         if self._data is None:
@@ -576,9 +577,9 @@ class Renderer:
         cameras: Sequence[str],
         *,
         data: Any = None,
-        height: Optional[int] = None,
-        width: Optional[int] = None,
-    ) -> Dict[str, np.ndarray]:
+        height: int | None = None,
+        width: int | None = None,
+    ) -> dict[str, np.ndarray]:
         """Render multiple named cameras in a single batched RPC round trip."""
         if self._closed or self._client is None:
             raise RuntimeError("render_batch cannot be called after close.")
@@ -610,13 +611,13 @@ class Renderer:
         ]
         self._frame_id += 1
         timeout_s = self._timeout_ms / 1000.0
-        common: Dict[str, Any] = dict(
-            cameras=cam_specs,
-            frame_id=self._frame_id,
-            source_time=float(self._data.time),
-            timeout_s=timeout_s,
-            wait_timeout_s=timeout_s,
-        )
+        common: dict[str, Any] = {
+            "cameras": cam_specs,
+            "frame_id": self._frame_id,
+            "source_time": float(self._data.time),
+            "timeout_s": timeout_s,
+            "wait_timeout_s": timeout_s,
+        }
         geom_overrides = self._geom_pose_overrides()
         if geom_overrides:
             common["geom_overrides"] = geom_overrides
@@ -678,13 +679,13 @@ class Renderer:
         finally:
             self._retire_capture(handle, cancel=not terminal)
 
-    def _request_frame(self) -> Tuple[Union[bytes, memoryview], Dict[str, Any]]:
+    def _request_frame(self) -> tuple[bytes | memoryview, dict[str, Any]]:
         if not self._revision or self._owner is None:
             raise RuntimeError("Renderer has no installed typed render source")
         self._frame_id += 1
         mode = (_MODE_INSTANCE if self._segmentation_rendering
                 else _MODE_DEPTH if self._depth_rendering else _MODE_COLOUR)
-        override: Dict[str, Any] = {
+        override: dict[str, Any] = {
             "mode": mode,
             "resolution": {"width": self._width, "height": self._height},
         }
@@ -693,9 +694,9 @@ class Renderer:
             override["depth_near_m"] = near_m
             override["depth_far_m"] = far_m
         camera = {"name": self._camera_name, "override": override}
-        common: Dict[str, Any] = dict(cameras=[camera], frame_id=self._frame_id,
-                      source_time=float(self._data.time), timeout_s=self._timeout_ms / 1000.0,
-                      wait_timeout_s=self._timeout_ms / 1000.0)
+        common: dict[str, Any] = {"cameras": [camera], "frame_id": self._frame_id,
+                      "source_time": float(self._data.time), "timeout_s": self._timeout_ms / 1000.0,
+                      "wait_timeout_s": self._timeout_ms / 1000.0}
         geom_overrides = self._geom_pose_overrides()
         if geom_overrides:
             common["geom_overrides"] = geom_overrides
@@ -734,7 +735,7 @@ class Renderer:
         finally:
             self._retire_capture(handle, cancel=not terminal)
 
-    def _geom_pose_overrides(self) -> list[Dict[str, Any]]:
+    def _geom_pose_overrides(self) -> list[dict[str, Any]]:
         """Detect geoms whose body-local pose in ``data`` was modified dynamically."""
         if not hasattr(self, "_initial_geom_pos"):
             self._initial_geom_pos = np.asarray(
@@ -751,7 +752,7 @@ class Renderer:
         changed = np.flatnonzero(pos_diff | quat_diff)
         if changed.size == 0:
             return []
-        overrides: list[Dict[str, Any]] = []
+        overrides: list[dict[str, Any]] = []
         for gid in changed:
             q = cur_quat[int(gid)]
             norm = float(np.linalg.norm(q))
@@ -768,7 +769,7 @@ class Renderer:
             )
         return overrides
 
-    def _depth_clip_range(self) -> Tuple[float, float]:
+    def _depth_clip_range(self) -> tuple[float, float]:
         key = (self._revision, self._camera_name)
         cached = self._depth_clip_cache.get(key)
         if cached is not None:
@@ -865,7 +866,7 @@ class Renderer:
         return poses
 
     def _decode(
-        self, payload: Union[bytes, memoryview], metadata: Dict[str, Any]
+        self, payload: bytes | memoryview, metadata: dict[str, Any]
     ) -> np.ndarray:
         expected_mode = (_MODE_INSTANCE if self._segmentation_rendering
                          else _MODE_DEPTH if self._depth_rendering else _MODE_COLOUR)
@@ -900,12 +901,12 @@ class Renderer:
 
     def _decode_batch_rgb(
         self,
-        payload: Union[bytes, memoryview],
+        payload: bytes | memoryview,
         cam_metas: Sequence[Mapping[str, Any]],
-    ) -> Dict[str, np.ndarray]:
+    ) -> dict[str, np.ndarray]:
         pool = _get_decode_pool()
         strips_per_cam = max(1, 12 // max(1, len(cam_metas)))
-        outputs: Dict[str, np.ndarray] = {}
+        outputs: dict[str, np.ndarray] = {}
         futures: list[concurrent.futures.Future[None]] = []
         for meta in cam_metas:
             if meta.get("mode") != _MODE_COLOUR:
@@ -988,7 +989,7 @@ class Renderer:
         elif client is not None and self._owns_client:
             client.close()
 
-    def __enter__(self) -> "Renderer":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc) -> None:
@@ -1014,7 +1015,7 @@ def patch_mujoco(**defaults: Any):
         _ORIGINAL_RENDERER = getattr(mujoco, "Renderer", None)
 
     if not defaults:
-        setattr(mujoco, "Renderer", Renderer)
+        mujoco.Renderer = Renderer
         return unpatch_mujoco
 
     class PatchedRenderer(Renderer):
@@ -1028,7 +1029,7 @@ def patch_mujoco(**defaults: Any):
 
     PatchedRenderer.__name__ = "Renderer"
     PatchedRenderer.__qualname__ = "Renderer"
-    setattr(mujoco, "Renderer", PatchedRenderer)
+    mujoco.Renderer = PatchedRenderer
     return unpatch_mujoco
 
 
@@ -1043,7 +1044,7 @@ def unpatch_mujoco() -> None:
         if hasattr(mujoco, "Renderer"):
             delattr(mujoco, "Renderer")
     else:
-        setattr(mujoco, "Renderer", _ORIGINAL_RENDERER)
+        mujoco.Renderer = _ORIGINAL_RENDERER
     _ORIGINAL_RENDERER = _MISSING_RENDERER
 
 
@@ -1053,13 +1054,13 @@ class _UseUrlabRendererContext:
     def __init__(self, **defaults: Any) -> None:
         self._defaults = defaults
 
-    def __enter__(self) -> Type[Renderer]:
+    def __enter__(self) -> type[Renderer]:
         import mujoco  # lazy
 
         patch_mujoco(**self._defaults)
-        return getattr(mujoco, "Renderer")
+        return mujoco.Renderer
 
-    def __exit__(self, *exc: Any) -> None:
+    def __exit__(self, *exc: object) -> None:
         unpatch_mujoco()
 
 

@@ -8,16 +8,15 @@ supplies an established :class:`Connection` and retains its lifecycle.
 from __future__ import annotations
 
 import math
-from numbers import Real
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from numbers import Real
 from types import MappingProxyType
 from typing import Any
 
 from ._wire.request_envelope import decode_request
 from .connection import Connection, PendingResult
 from .interaction import InteractionGrant, InteractionSourceIdentity
-
 
 SimulationReply = Mapping[str, Any] | PendingResult
 
@@ -48,7 +47,7 @@ class ControlClaimResult:
 class SimulationClient:
     """Simulation operations over one caller-owned, connected ``Connection``."""
 
-    __slots__ = ("_connection", "_boot_id", "_session_id")
+    __slots__ = ("_boot_id", "_connection", "_session_id")
 
     def __init__(self, connection: Connection) -> None:
         if connection.closed:

@@ -1,19 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
 import json
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import msgpack
 import pytest
 
 from urlab_client._wire.request_envelope import (
+    MAX_SIGNED_64,
     ConnectReply,
     ConnectRequest,
     DisconnectReply,
     DisconnectRequest,
     Execution,
-    MAX_SIGNED_64,
     NetworkDataNegotiation,
     ProtocolError,
     ReplyEnvelope,
@@ -27,16 +27,16 @@ from urlab_client._wire.request_envelope import (
     canonical_request_bytes,
     canonical_request_digest,
     canonical_request_hexdigest,
-    decode_connect_request,
     decode_connect_reply,
+    decode_connect_request,
     decode_disconnect_reply,
     decode_disconnect_request,
     decode_protocol_error,
     decode_reply,
     decode_request,
     decode_value,
-    encode_connect_request,
     encode_connect_reply,
+    encode_connect_request,
     encode_disconnect_reply,
     encode_disconnect_request,
     encode_protocol_error,

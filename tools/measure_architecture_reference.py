@@ -21,7 +21,6 @@ from typing import Any
 import mujoco
 import numpy as np
 
-
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FIXTURE = ROOT / "tests" / "fixtures" / "architecture_reference.xml"
 

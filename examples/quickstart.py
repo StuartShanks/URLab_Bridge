@@ -42,7 +42,7 @@ import zlib
 import mujoco
 import numpy as np
 
-from urlab_client import RenderServer, Renderer
+from urlab_client import Renderer, RenderServer
 
 SCENE_XML = """
 <mujoco model="quickstart">
