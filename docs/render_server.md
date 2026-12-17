@@ -47,6 +47,30 @@ For continuous camera output from simulation or viewer workflows, configure the 
 
 ## Launching a server from Python
 
+Current URLab builds default to one extra settling render per exact colour
+capture. For more temporal convergence at higher latency, use the existing launch
+argument support:
+
+```python
+from urlab_client import RenderServer
+
+with RenderServer.launch(
+    command="zmq", data="shm",
+    extra_args=["-ExecCmds=urlab.Cam.SettlePasses 4"],
+) as server:
+    # Use the server with Renderer or the typed render client.
+    ...
+```
+
+Use four extra renders when fine edges, reflections or lighting after camera
+changes need more settling. Compare outputs for quality-sensitive datasets; four
+does not guarantee convergence in every scene. Use `1` for the faster default or
+`0` for no extra renders. Merge this command into any existing comma-separated
+`-ExecCmds` list. The default is compiled into the Unreal plugin: older packaged
+binaries retain their previous default until rebuilt, or can explicitly select
+`1` through the same argument. This changes capture work even when images are
+consumed directly by Python without saving files.
+
 `RenderServer.launch()` starts a packaged server (or, with `target="editor"`, the editor's standalone game) and returns once it is ready:
 
 ```python
